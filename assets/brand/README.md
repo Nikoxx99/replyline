@@ -1,5 +1,7 @@
 # Replyline brand
 
+Use “AI agents and chat menus for any messaging channel” when sharing Replyline. Chatwoot support is built in. Other apps can connect through the HTTP API.
+
 The arrow inside the R points back to the customer. The bottom of the stem forms the tail of a chat bubble.
 
 | Background | Symbol | Wordmark | Artwork |
