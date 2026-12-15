@@ -1,4 +1,4 @@
-// Chatwoot falso para pruebas: guarda lo que el bot le envía en un archivo JSON.
+// Fake Chatwoot for manual testing: saves what the bot sends it to a JSON file.
 import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 const out = process.argv[2] ?? "mock-calls.json";
@@ -13,4 +13,4 @@ createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ id: calls.length, payload: [] }));
   });
-}).listen(port, () => console.log(`Chatwoot falso en http://localhost:${port}`));
+}).listen(port, () => console.log(`Fake Chatwoot on http://localhost:${port}`));

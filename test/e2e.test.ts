@@ -1,5 +1,5 @@
-// Prueba de punta a punta con Postgres real, modelos falsos y un servidor falso que hace de
-// Chatwoot, de API de la empresa y de sitio web. Requiere DATABASE_URL con pgvector.
+// End-to-end test with a real Postgres, fake models and a fake server that plays Chatwoot,
+// the business API and a website. Needs DATABASE_URL with pgvector.
 import "./env.js";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -7,17 +7,19 @@ import { createServer, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { closeDb, migrate, query } from "../src/core/db.js";
-import { createTenant, getTenant, updateSettings, rotatePanelToken, type Tenant } from "../src/core/tenants.js";
+import { createTenant, getTenant, updateSettings, rotatePanelToken, setSearchLanguage, type Tenant } from "../src/core/tenants.js";
 import { addDocument, listDocuments, search, upsertDocument, updateDocument } from "../src/core/knowledge.js";
 import { loadFile, crawl } from "../src/core/ingest.js";
-import { answer } from "../src/core/agent.js";
+import { answer, DEFAULT_HANDOFF_MESSAGE } from "../src/core/agent.js";
 import { addTool, runTool, getTool } from "../src/core/tools.js";
 import { listFaqs } from "../src/core/learning.js";
 import { getMetrics } from "../src/core/metrics.js";
 import { addCase, runEvals } from "../src/core/evals.js";
+import { generateKey } from "../src/core/secrets.js";
+import { countPlaintext, reencryptAll } from "../src/core/secret-store.js";
 import { handleEvent, createApp } from "../src/channels/webhook.js";
 
-// ---------- servidor falso ----------
+// ---------- fake server ----------
 type Call = { method: string; url: string; auth?: string; body: any };
 const calls: Call[] = [];
 const read = (req: IncomingMessage) => new Promise<string>((ok) => {
@@ -36,29 +38,29 @@ const server = createServer(async (req, res) => {
     calls.push({ method: req.method!, url, auth: req.headers["api_access_token"] as string, body: body ? JSON.parse(body) : null });
     return send(200, "application/json", JSON.stringify({ id: calls.length, payload: [] }));
   }
-  if (url === "/media/voz.ogg") return send(200, "audio/ogg", "¿Hacen envíos a otras ciudades?");
-  if (url === "/media/foto.jpg") return send(200, "image/jpeg", "comprobante de transferencia por 50.000");
-  const pedido = url.match(/^\/api\/pedidos\/(\d+)/);
-  if (pedido) {
+  if (url === "/media/voice.ogg") return send(200, "audio/ogg", "Do you ship to other cities?");
+  if (url === "/media/photo.jpg") return send(200, "image/jpeg", "bank transfer receipt for $50");
+  const order = url.match(/^\/api\/orders\/(\d+)/);
+  if (order) {
     calls.push({ method: req.method!, url, auth: req.headers.authorization, body: null });
-    if (req.headers.authorization !== "Bearer t0k") return send(401, "application/json", '{"error":"no autorizado"}');
-    if (pedido[1] === "999") return send(404, "application/json", '{"error":"no existe"}');
-    return send(200, "application/json", JSON.stringify({ numero: pedido[1], estado: "en camino", guia: "GUIA-777" }));
+    if (req.headers.authorization !== "Bearer t0k") return send(401, "application/json", '{"error":"unauthorized"}');
+    if (order[1] === "999") return send(404, "application/json", '{"error":"not found"}');
+    return send(200, "application/json", JSON.stringify({ number: order[1], status: "in transit", tracking: "TRACK-777" }));
   }
-  if (url === "/web/envios") {
-    return send(200, "text/html; charset=utf-8", `<html><head><title>Tienda</title></head><body><nav><a href="/web/horarios">Horarios</a></nav>
-      <main><h1>Envíos internacionales</h1><p>Enviamos a Ecuador y Perú en 8 días hábiles por 45.000 pesos.</p>
-      <a href="/web/cambios.pdf">Política de cambios</a> <a href="https://otro-sitio.com/x">Fuera</a></main></body></html>`);
+  if (url === "/web/shipping") {
+    return send(200, "text/html; charset=utf-8", `<html><head><title>Store</title></head><body><nav><a href="/web/hours">Hours</a></nav>
+      <main><h1>International shipping</h1><p>We ship to Canada and Mexico in 8 business days for $45.</p>
+      <a href="/web/returns.pdf">Returns policy</a> <a href="https://another-site.com/x">Elsewhere</a></main></body></html>`);
   }
-  if (url === "/web/horarios") return send(200, "text/html", "<h1>Horario de bodega</h1><p>La bodega despacha de lunes a viernes hasta las 3:00 p. m.</p>");
-  if (url === "/web/cambios.pdf") return send(200, "application/pdf", readFileSync("test/fixtures/cambios.pdf"));
+  if (url === "/web/hours") return send(200, "text/html", "<h1>Warehouse hours</h1><p>The warehouse dispatches Monday to Friday until 3:00 PM.</p>");
+  if (url === "/web/returns.pdf") return send(200, "application/pdf", readFileSync("test/fixtures/returns.pdf"));
   send(404, "text/plain", "no");
 });
 await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
 const mock = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
 let tenant: Tenant;
-const slug = `prueba-${Date.now()}`;
+const slug = `test-${Date.now()}`;
 const refresh = async () => (tenant = await getTenant(slug));
 const msg = (id: number, conv: number, content: string, extra: object = {}) => ({
   event: "message_created", id, message_type: "incoming", content, conversation: { id: conv, status: "pending" }, ...extra,
@@ -71,94 +73,174 @@ after(async () => {
   server.close();
 });
 
-test("migra y crea la empresa", async () => {
+test("migrates and creates the tenant with its secrets encrypted", async () => {
   await migrate();
-  tenant = await createTenant({ slug, name: "Tienda Ejemplo", chatwootUrl: mock, accountId: 1, botToken: "tok123", systemPrompt: "Tutea al cliente." });
+  // Leftovers from an interrupted run were encrypted with another run's key.
+  await query("DELETE FROM tenants WHERE slug LIKE 'test-%' OR slug LIKE 'prueba-%'");
+  tenant = await createTenant({ slug, name: "Example Store", chatwootUrl: mock, accountId: 1, botToken: "tok123", systemPrompt: "Be friendly." });
   assert.equal(tenant.slug, slug);
+  assert.equal(tenant.chatwoot_bot_token, "tok123");
+  assert.match(tenant.webhook_secret, /^[0-9a-f]{36}$/);
+  const { rows } = await query("SELECT chatwoot_bot_token, webhook_secret, search_language::text AS lang FROM tenants WHERE id=$1", [tenant.id]);
+  assert.match(rows[0].chatwoot_bot_token, /^pq1:/);
+  assert.match(rows[0].webhook_secret, /^pq1:/);
+  assert.ok(!rows[0].webhook_secret.includes(tenant.webhook_secret));
+  assert.equal(rows[0].lang, "simple");
 });
 
-test("carga conocimiento de Markdown, Word, PDF y web sin duplicar", async () => {
-  for (const f of ["examples/conocimiento/envios.md", "examples/conocimiento/horarios.md", "test/fixtures/garantias.docx"]) {
+test("loads knowledge from Markdown, Word, PDF and the web without duplicates", async () => {
+  for (const f of ["examples/knowledge/shipping.md", "examples/knowledge/hours.md", "test/fixtures/warranty.docx"]) {
     const p = await loadFile(f);
     await upsertDocument(tenant.id, { ...p, source: "file", sourceRef: f });
   }
-  // Volver a importar el mismo archivo no lo duplica.
-  const again = await upsertDocument(tenant.id, { ...(await loadFile("examples/conocimiento/envios.md")), source: "file", sourceRef: "examples/conocimiento/envios.md" });
+  // Importing the same file again does not duplicate it.
+  const again = await upsertDocument(tenant.id, { ...(await loadFile("examples/knowledge/shipping.md")), source: "file", sourceRef: "examples/knowledge/shipping.md" });
   assert.equal(again.status, "unchanged");
-  await addDocument(tenant.id, { title: "Medios de pago", content: "Aceptamos pagos con tarjeta, transferencia y Nequi.", tags: ["pagos"] });
+  await addDocument(tenant.id, { title: "Payment methods", content: "We accept card payments, bank transfers and PayPal.", tags: ["payments"] });
 
-  const pages = await crawl(`${mock}/web/envios`, 5);
+  const pages = await crawl(`${mock}/web/shipping`, 5);
   const urls = pages.map((p) => p.url).sort();
-  assert.deepEqual(urls, [`${mock}/web/cambios.pdf`, `${mock}/web/envios`, `${mock}/web/horarios`]);
+  assert.deepEqual(urls, [`${mock}/web/hours`, `${mock}/web/returns.pdf`, `${mock}/web/shipping`]);
   for (const p of pages) await upsertDocument(tenant.id, { title: p.title, content: p.content, source: "web", sourceRef: p.url });
 
   const docs = await listDocuments(tenant.id);
   assert.equal(docs.length, 7);
-  assert.ok(docs.some((d) => d.title === "Envíos internacionales" && d.source === "web"));
-  const hits = await search(tenant.id, "garantía defectos de fábrica");
-  assert.equal(hits[0].title, "Garantías");
-  const pdfHits = await search(tenant.id, "cambios dentro de 15 dias");
-  assert.equal(pdfHits[0].title, "cambios.pdf");
+  assert.ok(docs.some((d) => d.title === "International shipping" && d.source === "web"));
+  const hits = await search(tenant.id, "warranty manufacturing defects");
+  assert.equal(hits[0].title, "Warranty");
+  const pdfHits = await search(tenant.id, "returns within 15 days");
+  assert.equal(pdfHits[0].title, "returns.pdf");
 });
 
-test("responde con el conocimiento y pasa a humano cuando debe", async () => {
-  const r = await answer(tenant, [], "¿Cuánto cuesta el envío en la ciudad?");
+test("the search language is per tenant and reindexes the knowledge", async () => {
+  const matches = async () => (await query(
+    "SELECT count(*)::int AS n FROM chunks c, tenants t WHERE t.id=$1 AND c.tenant_id=t.id AND c.tsv @@ websearch_to_tsquery(t.search_language, 'warranties')",
+    [tenant.id],
+  )).rows[0].n;
+  assert.equal(await matches(), 0, "simple does not stem");
+  await setSearchLanguage(slug, "english");
+  assert.ok((await matches()) > 0, "english stems warranties → warranty");
+  assert.equal((await search(tenant.id, "warranties"))[0].title, "Warranty");
+  await assert.rejects(setSearchLanguage(slug, "klingon"), /Unknown search language/);
+  await setSearchLanguage(slug, "simple");
+  await refresh();
+});
+
+test("answers from the knowledge and hands off when it should", async () => {
+  const r = await answer(tenant, [], "How much is shipping within the city?");
   assert.equal(r.kind, "answer");
-  assert.match(r.text, /8\.000/);
-  const h = await answer(tenant, [], "Quiero poner una queja sobre un cobro");
+  assert.match(r.text, /\$8/);
+  const h = await answer(tenant, [], "I want to complain about a charge");
   assert.equal(h.kind, "handoff");
-  assert.equal(h.kind === "handoff" && h.category, "reclamo");
+  assert.equal(h.kind === "handoff" && h.category, "complaint");
+  assert.equal(h.text, DEFAULT_HANDOFF_MESSAGE);
+  // The business can write its own handoff message, in its customers' language.
+  await updateSettings(slug, { handoff_message: "Te paso con una persona del equipo." });
+  assert.equal((await answer(await refresh(), [], "I want to complain")).text, "Te paso con una persona del equipo.");
+  await updateSettings(slug, { handoff_message: null });
+  await refresh();
 });
 
-test("usa herramientas para consultar la API de la empresa", async () => {
+test("uses tools to call the business API, with encrypted headers", async () => {
   await addTool(tenant.id, {
-    name: "consultar_pedido", description: "Estado y guía de un pedido por su número",
-    url: `${mock}/api/pedidos/{numero}`, headers: { Authorization: "Bearer t0k" },
-    parameters: [{ name: "numero", type: "string", description: "Número del pedido", required: true }],
+    name: "lookup_order", description: "Status and tracking number of an order",
+    url: `${mock}/api/orders/{number}`, headers: { Authorization: "Bearer t0k" },
+    parameters: [{ name: "number", type: "string", description: "Order number", required: true }],
   });
-  const r = await answer(tenant, [], "¿Dónde va mi pedido 4521?");
-  assert.equal(r.kind, "answer");
-  assert.match(r.text, /GUIA-777/);
-  assert.deepEqual(r.tools.map((t) => [t.name, t.input]), [["consultar_pedido", { numero: "4521" }]]);
-  assert.equal(calls.find((c) => c.url === "/api/pedidos/4521")?.auth, "Bearer t0k");
+  const raw = (await query("SELECT headers::text AS headers, headers_enc FROM agent_tools WHERE tenant_id=$1", [tenant.id])).rows[0];
+  assert.equal(raw.headers, "{}");
+  assert.match(raw.headers_enc, /^pq1:/);
+  assert.ok(!raw.headers_enc.includes("t0k"));
 
-  const tool = await getTool(tenant.id, "consultar_pedido");
-  assert.match(await runTool(tool, { numero: "999" }), /^No se encontró \(404\)/);
-  assert.match(await runTool(tool, {}), /falta el parámetro numero/);
-  await assert.rejects(addTool(tenant.id, { name: "Mal Nombre", description: "x", url: `${mock}/x` }));
-  await assert.rejects(addTool(tenant.id, { name: "otra", description: "x", url: `${mock}/x/{id}` }), /\{id\}/);
+  const r = await answer(tenant, [], "Where is my order 4521?");
+  assert.equal(r.kind, "answer");
+  assert.match(r.text, /TRACK-777/);
+  assert.deepEqual(r.tools.map((t) => [t.name, t.input]), [["lookup_order", { number: "4521" }]]);
+  assert.equal(calls.find((c) => c.url === "/api/orders/4521")?.auth, "Bearer t0k");
+
+  const tool = await getTool(tenant.id, "lookup_order");
+  assert.deepEqual(tool.headers, { Authorization: "Bearer t0k" });
+  assert.match(await runTool(tool, { number: "999" }), /^Not found \(404\)/);
+  assert.match(await runTool(tool, {}), /missing parameter number/);
+  await assert.rejects(addTool(tenant.id, { name: "Bad Name", description: "x", url: `${mock}/x` }));
+  await assert.rejects(addTool(tenant.id, { name: "other", description: "x", url: `${mock}/x/{id}` }), /\{id\}/);
 });
 
-test("webhook: responde, ignora repetidos y pasa a humano", async () => {
-  const a = await handleEvent(tenant, msg(101, 7, "¿Hacen envíos a otras ciudades?"));
+test("encrypts secrets saved in plain text before encryption existed", async () => {
+  await query(
+    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, parameters)
+     VALUES ($1, 'legacy_tool', 'old tool', 'GET', $2, '{"X-Api-Key":"plain-key"}', '[]')`,
+    [tenant.id, `${mock}/x`],
+  );
+  await query("UPDATE tenants SET chatwoot_bot_token='tok123' WHERE id=$1", [tenant.id]);
+  // Plain values keep working until they are encrypted.
+  assert.deepEqual((await getTool(tenant.id, "legacy_tool")).headers, { "X-Api-Key": "plain-key" });
+  assert.equal((await refresh()).chatwoot_bot_token, "tok123");
+  assert.ok((await countPlaintext()) >= 2);
+
+  const report = await reencryptAll();
+  assert.ok(report.tenantFields >= 1 && report.tools >= 1);
+  assert.equal(await countPlaintext(), 0);
+  assert.deepEqual((await getTool(tenant.id, "legacy_tool")).headers, { "X-Api-Key": "plain-key" });
+  const { rows } = await query("SELECT headers::text AS h, headers_enc FROM agent_tools WHERE tenant_id=$1 AND name='legacy_tool'", [tenant.id]);
+  assert.equal(rows[0].h, "{}");
+  assert.match(rows[0].headers_enc, /^pq1:/);
+  await query("DELETE FROM agent_tools WHERE tenant_id=$1 AND name='legacy_tool'", [tenant.id]);
+});
+
+test("webhook: answers, ignores repeats and hands off", async () => {
+  const a = await handleEvent(tenant, msg(101, 7, "Do you ship to other cities?"));
   assert.equal(a.action, "answered");
-  assert.equal((await handleEvent(tenant, msg(101, 7, "¿Hacen envíos a otras ciudades?"))).action, "ignored");
+  assert.equal((await handleEvent(tenant, msg(101, 7, "Do you ship to other cities?"))).action, "ignored");
   assert.equal(sentTo(7).length, 1);
   assert.equal(calls.at(-1)?.auth, "tok123");
 
-  const h = await handleEvent(tenant, msg(102, 7, "Quiero devolver un producto dañado"));
+  const h = await handleEvent(tenant, msg(102, 7, "I want to return a damaged product"));
   assert.equal(h.action, "handoff");
   assert.ok(calls.some((c) => c.url.endsWith("/conversations/7/toggle_status") && c.body.status === "open"));
-  assert.ok(calls.some((c) => c.body?.private === true && /reclamo/.test(c.body.content)));
+  assert.ok(calls.some((c) => c.body?.private === true && /complaint/.test(c.body.content)));
+  assert.equal(sentTo(7).at(-1)!.body.content, DEFAULT_HANDOFF_MESSAGE);
 
-  // Ya la atiende un humano: se guarda pero no responde.
-  const later = await handleEvent(tenant, { ...msg(103, 7, "¿Me ayudan?"), conversation: { id: 7, status: "open" } });
+  // A human is handling it now: the message is stored but not answered.
+  const later = await handleEvent(tenant, { ...msg(103, 7, "Can you help me?"), conversation: { id: 7, status: "open" } });
   assert.equal(later.action, "stored");
-  // Una pregunta que el conocimiento no cubre: pasa a humano como "sin información".
-  const unknown = await handleEvent(tenant, msg(105, 11, "¿Hay parqueadero para bicicletas?"));
-  assert.equal((unknown as any).category, "sin_informacion");
+  // A question the knowledge does not cover: handed off as "no_info".
+  const unknown = await handleEvent(tenant, msg(105, 11, "Do you have bicycle parking?"));
+  assert.equal((unknown as any).category, "no_info");
   await handleEvent(tenant, {
-    event: "message_created", id: 104, message_type: "outgoing", content: "Las devoluciones se aceptan hasta 30 días después de la compra, con la factura.",
+    event: "message_created", id: 104, message_type: "outgoing", content: "Returns are accepted up to 30 days after purchase, with the invoice.",
     sender: { type: "user" }, conversation: { id: 7, status: "open" },
   });
 });
 
-test("agrupa ráfagas de mensajes en una sola respuesta", async () => {
+test("webhook route: unknown tenant, wrong secret and a key that cannot decrypt", async () => {
+  const app = createApp();
+  const post = (path: string) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal((await post("/webhooks/chatwoot/nobody?secret=x")).status, 404);
+  assert.equal((await post(`/webhooks/chatwoot/${slug}?secret=wrong`)).status, 401);
+  const key = process.env.REPLYLINE_SECRET_KEY;
+  process.env.REPLYLINE_SECRET_KEY = generateKey();
+  const original = console.error;
+  console.error = () => {};
+  try {
+    // The tenant exists but its secrets cannot be read: 500, so Chatwoot retries once the key is fixed.
+    assert.equal((await post(`/webhooks/chatwoot/${slug}?secret=x`)).status, 500);
+  } finally {
+    console.error = original;
+    process.env.REPLYLINE_SECRET_KEY = key;
+  }
+  const ok = await app.request(`/webhooks/chatwoot/${slug}?secret=${tenant.webhook_secret}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event: "conversation_updated" }),
+  });
+  assert.equal(ok.status, 200);
+});
+
+test("groups bursts of messages into one answer", async () => {
   await updateSettings(slug, { burst_seconds: 1 });
   await refresh();
-  const first = handleEvent(tenant, msg(201, 8, "Hola"));
+  const first = handleEvent(tenant, msg(201, 8, "Hi"));
   await new Promise((ok) => setTimeout(ok, 300));
-  const second = handleEvent(tenant, msg(202, 8, "¿cuánto cuesta el envío en la ciudad?"));
+  const second = handleEvent(tenant, msg(202, 8, "how much is shipping within the city?"));
   const [r1, r2] = await Promise.all([first, second]);
   assert.equal(r1.action, "grouped");
   assert.equal(r2.action, "answered");
@@ -170,32 +252,32 @@ test("agrupa ráfagas de mensajes en una sola respuesta", async () => {
   await refresh();
 });
 
-test("entiende notas de voz e imágenes", async () => {
-  const v = await handleEvent(tenant, msg(301, 9, "", { attachments: [{ file_type: "audio", data_url: `${mock}/media/voz.ogg` }] }));
+test("understands voice notes and images", async () => {
+  const v = await handleEvent(tenant, msg(301, 9, "", { attachments: [{ file_type: "audio", data_url: `${mock}/media/voice.ogg` }] }));
   assert.equal(v.action, "answered");
-  const i = await handleEvent(tenant, msg(302, 9, "ya pagué", { attachments: [{ file_type: "image", data_url: `${mock}/media/foto.jpg` }] }));
+  const i = await handleEvent(tenant, msg(302, 9, "I already paid", { attachments: [{ file_type: "image", data_url: `${mock}/media/photo.jpg` }] }));
   assert.notEqual(i.action, "ignored");
   const { rows } = await query<{ content: string }>("SELECT content FROM messages WHERE tenant_id=$1 AND conversation_id=9 AND role='customer' ORDER BY id", [tenant.id]);
-  assert.equal(rows[0].content, "[Nota de voz] ¿Hacen envíos a otras ciudades?");
-  assert.match(rows[1].content, /^\[Imagen\] .*comprobante de transferencia por 50\.000\nya pagué$/);
-  // Si el audio no se puede leer, le pide al cliente que escriba en vez de inventar.
-  const broken = await handleEvent(tenant, msg(303, 10, "", { attachments: [{ file_type: "audio", data_url: `${mock}/media/no-existe.ogg` }] }));
+  assert.equal(rows[0].content, "[Voice note] Do you ship to other cities?");
+  assert.match(rows[1].content, /^\[Image\] .*bank transfer receipt for \$50\nI already paid$/);
+  // When the audio cannot be read, it asks the customer to type instead of making something up.
+  const broken = await handleEvent(tenant, msg(303, 10, "", { attachments: [{ file_type: "audio", data_url: `${mock}/media/missing.ogg` }] }));
   assert.equal(broken.action, "answered");
-  assert.match(sentTo(10)[0].body.content, /escribes/);
+  assert.match(sentTo(10)[0].body.content, /type it/);
 });
 
-test("aprende de la conversación resuelta", async () => {
+test("learns from the resolved conversation", async () => {
   const r = await handleEvent(tenant, { event: "conversation_status_changed", status: "resolved", conversation: { id: 7, status: "resolved" } });
   assert.equal(r.action, "learned");
   const faqs = await listFaqs(tenant.id);
-  assert.ok(faqs.some((f) => /devoluciones se aceptan/.test(f.answer)));
+  assert.ok(faqs.some((f) => /Returns are accepted/.test(f.answer)));
 });
 
-test("panel web: acceso, aprobar FAQs, responder preguntas sin respuesta y correr pruebas", async () => {
+test("web panel: access, approve FAQs, answer unanswered questions and run evals", async () => {
   const app = createApp();
   const token = await rotatePanelToken(slug);
   await refresh();
-  assert.equal((await app.request(`/panel/${slug}?token=malo`)).status, 401);
+  assert.equal((await app.request(`/panel/${slug}?token=wrong`)).status, 401);
   assert.equal((await app.request(`/panel/${slug}/faqs`)).status, 401);
 
   const login = await app.request(`/panel/${slug}?token=${token}`);
@@ -206,6 +288,7 @@ test("panel web: acceso, aprobar FAQs, responder preguntas sin respuesta y corre
   const page = await app.request(`/panel/${slug}/faqs`, { headers: { cookie } });
   assert.equal(page.status, 200);
   const htmlText = await page.text();
+  assert.match(htmlText, /<html lang="en">/);
   const csrf = htmlText.match(/name="csrf" value="([^"]+)"/)![1];
   const faq = (await listFaqs(tenant.id))[0];
   assert.ok(htmlText.includes(faq.id));
@@ -215,54 +298,95 @@ test("panel web: acceso, aprobar FAQs, responder preguntas sin respuesta y corre
   });
   assert.equal((await post(`/panel/${slug}/faqs`, { action: `approve:${faq.id}` })).status, 403);
   const approved = await post(`/panel/${slug}/faqs`, {
-    csrf, action: `approve:${faq.id}`, [`q_${faq.id}`]: "¿Aceptan devoluciones?", [`a_${faq.id}`]: "Sí, hasta 30 días después de la compra con la factura.",
+    csrf, action: `approve:${faq.id}`, [`q_${faq.id}`]: "Do you accept returns?", [`a_${faq.id}`]: "Yes, up to 30 days after purchase with the invoice.",
   });
   assert.equal(approved.status, 302);
   const [done] = await listFaqs(tenant.id, "approved");
-  assert.equal(done.question, "¿Aceptan devoluciones?");
-  assert.equal((await search(tenant.id, "aceptan devoluciones"))[0].title, "¿Aceptan devoluciones?");
+  assert.equal(done.question, "Do you accept returns?");
+  assert.equal((await search(tenant.id, "accept returns"))[0].title, "Do you accept returns?");
 
-  const metrics = await app.request(`/panel/${slug}/metricas?dias=7`, { headers: { cookie } });
+  const metrics = await app.request(`/panel/${slug}/metrics?days=7`, { headers: { cookie } });
   assert.equal(metrics.status, 200);
-  assert.match(await metrics.text(), /Preguntas sin respuesta/);
-  const added = await post(`/panel/${slug}/conocimiento`, { csrf, pregunta: "¿Venden al por mayor?", respuesta: "Sí, desde 12 unidades." });
-  assert.equal(added.headers.get("location"), `/panel/${slug}/metricas?ok=agregado`);
+  assert.match(await metrics.text(), /Unanswered questions/);
+  const added = await post(`/panel/${slug}/knowledge`, { csrf, question: "Do you sell wholesale?", answer: "Yes, from 12 units." });
+  assert.equal(added.headers.get("location"), `/panel/${slug}/metrics?ok=added`);
 
-  await addCase(tenant.id, { question: "¿Cuánto cuesta el envío en la ciudad?", mustInclude: ["8.000"], expectedSource: "Envíos y entregas" });
-  const ran = await post(`/panel/${slug}/pruebas`, { csrf });
-  assert.equal(ran.headers.get("location"), `/panel/${slug}/pruebas?ok=corrida`);
-  const evals = await app.request(`/panel/${slug}/pruebas`, { headers: { cookie } });
-  assert.match(await evals.text(), /1 de 1 pasan/);
+  await addCase(tenant.id, { question: "How much is shipping within the city?", mustInclude: ["$8"], expectedSource: "Shipping and delivery" });
+  const ran = await post(`/panel/${slug}/evals`, { csrf });
+  assert.equal(ran.headers.get("location"), `/panel/${slug}/evals?ok=ran`);
+  const evals = await app.request(`/panel/${slug}/evals`, { headers: { cookie } });
+  assert.match(await evals.text(), /1 of 1 pass/);
 
-  // Un token nuevo invalida la sesión anterior.
+  // A new token invalidates the previous session.
   await rotatePanelToken(slug);
   assert.equal((await app.request(`/panel/${slug}/faqs`, { headers: { cookie } })).status, 401);
 });
 
-test("evaluaciones: detecta lo que falla", async () => {
-  await addCase(tenant.id, { question: "Quiero poner un reclamo", expect: "handoff" });
-  await addCase(tenant.id, { question: "¿Cuánto cuesta el envío en la ciudad?", mustInclude: ["domicilio"] });
+test("evals: catches what fails", async () => {
+  await addCase(tenant.id, { question: "I want to file a complaint", expect: "handoff" });
+  await addCase(tenant.id, { question: "How much is shipping within the city?", mustInclude: ["doorstep"] });
   const run = await runEvals(tenant);
   assert.equal(run.total, 3);
   assert.equal(run.passed, 2);
-  assert.match(run.results.find((r) => !r.passed)!.failures[0], /no menciona "domicilio"/);
+  assert.match(run.results.find((r) => !r.passed)!.failures[0], /does not mention "doorstep"/);
 });
 
-test("métricas: resolución sin humano, motivos y preguntas sin respuesta", async () => {
+test("metrics: resolution without a human, reasons and unanswered questions", async () => {
   const m = await getMetrics(tenant.id, 30);
-  // Conversaciones 7 y 11 pasaron a humano; 8, 9 y 10 las atendió solo el bot.
+  // Conversations 7 and 11 went to a human; the bot handled 8, 9 and 10 alone.
   assert.equal(m.conversations, 5);
   assert.equal(m.withoutHuman, 3);
   assert.equal(m.resolutionRate, 0.6);
   assert.equal(m.resolved, 1);
-  assert.ok(m.handoffReasons.some((r) => r.category === "reclamo"));
-  assert.deepEqual(m.unanswered.map((u) => u.question), ["¿Hay parqueadero para bicicletas?"]);
+  assert.ok(m.handoffReasons.some((r) => r.category === "complaint"));
+  assert.deepEqual(m.unanswered.map((u) => u.question), ["Do you have bicycle parking?"]);
   assert.ok(m.topDocuments.length > 0);
   assert.deepEqual(m.media.map((x) => [x.kind, x.ok, x.failed]), [["audio", 1, 1], ["image", 1, 0]]);
 });
 
-test("editar un documento regenera su búsqueda", async () => {
-  const d = (await listDocuments(tenant.id)).find((x) => x.title === "Medios de pago")!;
-  await updateDocument(tenant.id, d.id, { content: "Aceptamos tarjeta, transferencia, Nequi y Daviplata." });
-  assert.equal((await search(tenant.id, "Daviplata"))[0].title, "Medios de pago");
+test("rotating the key re-encrypts every secret", async () => {
+  const oldKey = process.env.REPLYLINE_SECRET_KEY!;
+  process.env.REPLYLINE_SECRET_KEY = generateKey();
+  // Before rotating, the new key cannot read anything.
+  await assert.rejects(getTenant(slug), /Could not decrypt/);
+  const report = await reencryptAll([oldKey]);
+  assert.ok(report.tenantFields >= 2 && report.tools >= 1);
+  assert.equal((await refresh()).chatwoot_bot_token, "tok123");
+  assert.deepEqual((await getTool(tenant.id, "lookup_order")).headers, { Authorization: "Bearer t0k" });
+  // And the old key no longer works.
+  const newKey = process.env.REPLYLINE_SECRET_KEY;
+  process.env.REPLYLINE_SECRET_KEY = oldKey;
+  await assert.rejects(getTenant(slug), /Could not decrypt/);
+  process.env.REPLYLINE_SECRET_KEY = newKey;
+});
+
+test("a machine with only the public key can add tenants and tools but not read secrets", async () => {
+  const key = process.env.REPLYLINE_SECRET_KEY!;
+  const { formatPublicKey, parsePrivateKey } = await import("../src/core/secrets.js");
+  delete process.env.REPLYLINE_SECRET_KEY;
+  process.env.REPLYLINE_PUBLIC_KEY = formatPublicKey(parsePrivateKey(key).public);
+  const other = `${slug}-pub`;
+  try {
+    const created = await createTenant({ slug: other, name: "Public only", botToken: "pub-token" });
+    assert.match(created.webhook_secret, /^[0-9a-f]{36}$/);
+    await addTool(created.id, { name: "pub_tool", description: "x", url: `${mock}/x`, headers: { "X-Key": "pub-key" } });
+    const read = await getTenant(other);
+    assert.equal(read.name, "Public only");
+    assert.throws(() => read.webhook_secret, /encrypted: set REPLYLINE_SECRET_KEY/);
+    assert.ok(!("headers" in { ...(await getTool(created.id, "pub_tool")) }));
+  } finally {
+    delete process.env.REPLYLINE_PUBLIC_KEY;
+    process.env.REPLYLINE_SECRET_KEY = key;
+  }
+  // Back on a machine with the private key, everything decrypts.
+  const t = await getTenant(other);
+  assert.equal(t.chatwoot_bot_token, "pub-token");
+  assert.deepEqual((await getTool(t.id, "pub_tool")).headers, { "X-Key": "pub-key" });
+  await query("DELETE FROM tenants WHERE id=$1", [t.id]);
+});
+
+test("editing a document rebuilds its search", async () => {
+  const d = (await listDocuments(tenant.id)).find((x) => x.title === "Payment methods")!;
+  await updateDocument(tenant.id, d.id, { content: "We accept cards, bank transfers, PayPal and Apple Pay." });
+  assert.equal((await search(tenant.id, "Apple Pay"))[0].title, "Payment methods");
 });

@@ -1,4 +1,4 @@
-// Ingesta: convierte PDF, Word, HTML y páginas web en documentos de texto para el conocimiento.
+// Ingest: turns PDF, Word, HTML and web pages into text documents for the knowledge base.
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { parse, type HTMLElement, NodeType, type Node } from "node-html-parser";
@@ -7,14 +7,14 @@ export type Loaded = { title: string; content: string };
 
 export const SUPPORTED_EXTENSIONS = [".md", ".markdown", ".txt", ".pdf", ".docx", ".html", ".htm"];
 
-/** Formato de archivo de texto: la primera línea "# Título" es el título; el resto, el contenido. */
+/** Text file format: a first line "# Title" is the title; the rest is the content. */
 export function parseMarkdown(text: string, fallbackTitle: string): Loaded {
   const clean = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const m = clean.match(/^#[ \t]+(.+)\n+([\s\S]*)$/);
   return m ? { title: m[1].trim(), content: m[2].trim() } : { title: fallbackTitle, content: clean.trim() };
 }
 
-/** Limpia espacios: sin líneas en blanco de más ni espacios al final. */
+/** Tidies whitespace: no extra blank lines and no trailing spaces. */
 function tidy(text: string): string {
   return text.replace(/\r\n?/g, "\n").replace(/[ \t ]+\n/g, "\n").replace(/[ \t ]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -22,7 +22,7 @@ function tidy(text: string): string {
 const SKIP = new Set(["script", "style", "noscript", "template", "svg", "iframe", "nav", "footer", "header", "form", "button", "aside"]);
 const BLOCK = new Set(["p", "div", "section", "article", "main", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "address", "table", "thead", "tbody", "ul", "ol"]);
 
-/** HTML → texto con estructura mínima (títulos, listas, tablas), que es lo que ayuda a la búsqueda. */
+/** HTML → text with minimal structure (headings, lists, tables), which is what helps search. */
 export function htmlToText(html: string): Loaded {
   const root = parse(html, { comment: false, blockTextElements: { script: false, style: false, noscript: false, pre: true } });
   const title = (root.querySelector("h1")?.text || root.querySelector("title")?.text || "").replace(/\s+/g, " ").trim();
@@ -65,12 +65,12 @@ export async function pdfToText(bytes: Uint8Array): Promise<string> {
 
 export async function docxToText(bytes: Uint8Array): Promise<Loaded> {
   const mammoth = (await import("mammoth")).default;
-  // Pasar por HTML conserva títulos, listas y tablas mejor que el texto plano.
+  // Going through HTML keeps headings, lists and tables better than plain text.
   const { value } = await mammoth.convertToHtml({ buffer: Buffer.from(bytes) });
   return htmlToText(`<body>${value}</body>`);
 }
 
-/** Lee un archivo soportado y devuelve título y contenido. */
+/** Reads a supported file and returns its title and content. */
 export async function loadFile(path: string): Promise<Loaded> {
   const ext = extname(path).toLowerCase();
   const fallback = basename(path, extname(path));
@@ -82,7 +82,7 @@ export async function loadFile(path: string): Promise<Loaded> {
       return { title: fallback, content: await pdfToText(new Uint8Array(bytes)) };
     case ".docx": {
       const d = await docxToText(new Uint8Array(bytes));
-      // En Word el primer título suele ser el del documento.
+      // In Word the first heading is usually the document title.
       const m = d.content.match(/^#\s+(.+)\n+([\s\S]*)$/);
       return m ? { title: m[1].trim(), content: m[2].trim() } : { title: fallback, content: d.content };
     }
@@ -91,19 +91,19 @@ export async function loadFile(path: string): Promise<Loaded> {
       return { title: d.title || fallback, content: d.content };
     }
     default:
-      throw new Error(`Formato no soportado: ${ext || "(sin extensión)"}. Usa ${SUPPORTED_EXTENSIONS.join(", ")}.`);
+      throw new Error(`Unsupported format: ${ext || "(no extension)"}. Use ${SUPPORTED_EXTENSIONS.join(", ")}.`);
   }
 }
 
 export type WebPage = Loaded & { url: string; links: string[] };
 
-/** Descarga una página (HTML, PDF o texto) y extrae su contenido y sus enlaces del mismo sitio. */
+/** Downloads a page (HTML, PDF or text) and extracts its content and its same-site links. */
 export async function fetchPage(url: string): Promise<WebPage> {
   const res = await fetch(url, {
-    headers: { "User-Agent": "Replyline/0.2 (+https://github.com/replyline)", Accept: "text/html,application/pdf,text/plain;q=0.9,*/*;q=0.5" },
+    headers: { "User-Agent": "Replyline/0.3 (+https://github.com/Nikoxx99/replyline)", Accept: "text/html,application/pdf,text/plain;q=0.9,*/*;q=0.5" },
     signal: AbortSignal.timeout(20_000), redirect: "follow",
   });
-  if (!res.ok) throw new Error(`${url} respondió ${res.status}`);
+  if (!res.ok) throw new Error(`${url} returned ${res.status}`);
   const finalUrl = res.url || url;
   const type = res.headers.get("content-type") ?? "";
   const fallback = new URL(finalUrl).pathname.split("/").filter(Boolean).pop() ?? new URL(finalUrl).hostname;
@@ -121,12 +121,12 @@ export async function fetchPage(url: string): Promise<WebPage> {
       const u = new URL(a.getAttribute("href")!, base);
       u.hash = "";
       if (u.origin === base.origin && /^https?:$/.test(u.protocol) && !/\.(jpe?g|png|gif|webp|svg|zip|mp4|mp3|css|js)$/i.test(u.pathname)) links.add(u.toString());
-    } catch { /* enlace inválido */ }
+    } catch { /* invalid link */ }
   }
   return { url: finalUrl, title: page.title || fallback, content: page.content, links: [...links] };
 }
 
-/** Recorre un sitio desde una URL, sin salir del mismo dominio, hasta `max` páginas. */
+/** Crawls a site from a URL, staying on the same origin, up to `max` pages. */
 export async function crawl(start: string, max = 1, onPage?: (p: WebPage | { url: string; error: string }) => void): Promise<WebPage[]> {
   const queue = [start];
   const seen = new Set<string>();

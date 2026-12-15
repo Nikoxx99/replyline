@@ -1,4 +1,4 @@
-// Plantilla y estilos del panel web. Sin dependencias de interfaz: HTML del servidor y un poco de CSS.
+// Web panel template and styles. No UI dependencies: server-rendered HTML and a little CSS.
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 
@@ -82,19 +82,19 @@ table.cards td.sel{width:auto}.m-only{display:inline;color:var(--muted)}table.ca
 .meter{grid-template-columns:110px 1fr 40px}.kpi b{font-size:22px}}
 `;
 
-export type Tab = "faqs" | "metricas" | "pruebas";
+export type Tab = "faqs" | "metrics" | "evals";
 
 export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab; body: Html; flash?: { text: string; bad?: boolean } }) {
   const base = `/panel/${encodeURIComponent(opts.slug)}`;
   const link = (tab: Tab, label: string, ic: string) =>
     html`<a href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
   return html`<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
 <body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>
-<nav>${link("faqs", "FAQs", "inbox")}${link("metricas", "Métricas", "chart")}${link("pruebas", "Pruebas", "flask")}</nav></div></header>
+<nav>${link("faqs", "FAQs", "inbox")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
 <main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
 }
 
 export const fmtDate = (d: Date | string) =>
-  new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(d));
+  new Intl.DateTimeFormat("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(d));

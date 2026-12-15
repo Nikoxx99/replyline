@@ -1,7 +1,7 @@
 {
   "name": "replyline",
-  "version": "0.2.0",
-  "description": "Agente de IA de código abierto para atender clientes en WhatsApp, Instagram y Messenger a través de Chatwoot, con RAG por empresa, herramientas, notas de voz, aprendizaje de conversaciones, métricas, evaluaciones, panel web y un CLI.",
+  "version": "0.3.0",
+  "description": "Open-source AI agent that answers customers on WhatsApp, Instagram, Messenger and every other Chatwoot channel, with per-tenant RAG, tools, voice notes, learning from conversations, metrics, evals, a web panel, a CLI and post-quantum encryption of stored secrets.",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli/index.ts",
@@ -48,7 +48,7 @@
     "replyline": "dist/cli/index.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "packageManager": "pnpm@12.16.1"
 }

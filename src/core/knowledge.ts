@@ -1,4 +1,4 @@
-// Base de conocimiento por empresa: documentos, fragmentos y búsqueda híbrida (vector + texto).
+// Knowledge base per tenant: documents, chunks and hybrid search (vector + full text).
 import { pool, query, toVector } from "./db.js";
 import { embed } from "./llm.js";
 import { config } from "./config.js";
@@ -10,7 +10,7 @@ export type Document = {
 
 export type SearchHit = { document_id: string; title: string; content: string; score: number };
 
-/** Parte el texto en fragmentos de ~maxChars respetando párrafos, con un poco de solape. */
+/** Splits text into chunks of ~maxChars along paragraphs, with some overlap. */
 export function chunkText(text: string, maxChars = 900, overlap = 150): string[] {
   const paragraphs = text.replace(/\r\n/g, "\n").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
   const chunks: string[] = [];
@@ -34,12 +34,13 @@ export function chunkText(text: string, maxChars = 900, overlap = 150): string[]
 async function writeChunks(client: any, tenantId: string, documentId: string, title: string, content: string) {
   await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
   const parts = chunkText(content);
-  // El título va en cada fragmento para que la búsqueda tenga contexto.
+  // The title goes into every chunk so search has context.
   const texts = parts.map((p) => `${title}\n${p}`);
   const vectors = await embed(texts);
   for (let i = 0; i < texts.length; i++) {
     await client.query(
-      "INSERT INTO chunks (tenant_id, document_id, position, content, embedding) VALUES ($1,$2,$3,$4,$5)",
+      `INSERT INTO chunks (tenant_id, document_id, position, content, embedding, tsv)
+       VALUES ($1,$2,$3,$4,$5, to_tsvector((SELECT search_language FROM tenants WHERE id = $1), $4))`,
       [tenantId, documentId, i, texts[i], toVector(vectors[i])],
     );
   }
@@ -99,12 +100,12 @@ export async function updateDocument(tenantId: string, id: string, patch: {
 }
 
 /**
- * Agrega o actualiza según el origen: volver a importar el mismo archivo o la misma página
- * actualiza su documento en vez de duplicarlo. Si nada cambió, no toca los vectores.
+ * Adds or updates by origin: importing the same file or page again updates its document instead of
+ * duplicating it. If nothing changed, the vectors are left alone.
  */
 export async function upsertDocument(tenantId: string, input: {
   title: string; content: string; source: string; sourceRef: string; tags?: string[];
-  /** Primeros caracteres del id, como los que lleva el nombre de un archivo exportado. */
+  /** First characters of the id, as carried by the name of an exported file. */
   idPrefix?: string;
 }): Promise<{ id: string; chunks: number; status: "created" | "updated" | "unchanged" }> {
   const { rows } = await query<Document & { by_id: boolean }>(
@@ -123,14 +124,14 @@ export async function upsertDocument(tenantId: string, input: {
   return { id: current.id, chunks: chunkText(input.content).length, status: "updated" };
 }
 
-/** Acepta el id completo o sus primeros caracteres (como en git). */
+/** Accepts the full id or its first characters (like git). */
 export async function getDocument(tenantId: string, idOrPrefix: string): Promise<Document> {
   const { rows } = await query<Document>(
     "SELECT * FROM documents WHERE tenant_id=$1 AND id::text LIKE $2 || '%' LIMIT 2",
     [tenantId, idOrPrefix],
   );
-  if (rows.length === 0) throw new Error(`No encontré el documento ${idOrPrefix}.`);
-  if (rows.length > 1) throw new Error(`El prefijo ${idOrPrefix} coincide con varios documentos; usa más caracteres.`);
+  if (rows.length === 0) throw new Error(`Document ${idOrPrefix} not found.`);
+  if (rows.length > 1) throw new Error(`The prefix ${idOrPrefix} matches several documents; use more characters.`);
   return rows[0];
 }
 
@@ -152,8 +153,8 @@ export async function listDocuments(tenantId: string, opts: { tag?: string; sour
 }
 
 /**
- * Búsqueda híbrida: combina similitud de vectores y búsqueda de texto completo en español
- * con Reciprocal Rank Fusion. Solo usa documentos activos.
+ * Hybrid search: combines vector similarity and full-text search (in the tenant's search language)
+ * with Reciprocal Rank Fusion. Only active documents count.
  */
 export async function search(tenantId: string, text: string, k = config.topK): Promise<SearchHit[]> {
   const [vector] = await embed([text]);
@@ -166,7 +167,7 @@ export async function search(tenantId: string, text: string, k = config.topK): P
      ),
      txt AS (
        SELECT c.id, row_number() OVER (ORDER BY ts_rank(c.tsv, q) DESC) AS r
-       FROM chunks c JOIN documents d ON d.id = c.document_id, websearch_to_tsquery('spanish', $3) q
+       FROM chunks c JOIN documents d ON d.id = c.document_id, websearch_to_tsquery((SELECT search_language FROM tenants WHERE id = $1), $3) q
        WHERE c.tenant_id = $1 AND d.active AND c.tsv @@ q
        ORDER BY ts_rank(c.tsv, q) DESC LIMIT 40
      ),

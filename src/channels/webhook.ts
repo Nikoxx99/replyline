@@ -1,9 +1,9 @@
-// Receptor de webhooks de Chatwoot (Agent Bot y webhooks de la cuenta).
-// URL por empresa: POST /webhooks/chatwoot/<slug>?secret=<webhook_secret>
+// Chatwoot webhook receiver (Agent Bot and account webhooks).
+// One URL per tenant: POST /webhooks/chatwoot/<slug>?secret=<webhook_secret>
 import { Hono } from "hono";
 import { timingSafeEqual } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { getTenant, type Tenant } from "../core/tenants.js";
+import { getTenant, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { answer } from "../core/agent.js";
 import { saveMessage, logEvent, lastCustomerMessageId, markHandled, withConversationTurn, messageExists } from "../core/conversations.js";
 import { learnFromConversation, redact } from "../core/learning.js";
@@ -15,47 +15,47 @@ import { createPanel } from "../panel/panel.js";
 const safeEqual = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** Segundos de espera para agrupar ráfagas: ajuste de la empresa o BURST_SECONDS. */
+/** Seconds to wait to group a burst: the tenant setting, or BURST_SECONDS. */
 export const burstSecondsFor = (tenant: Tenant) => {
   const own = tenant.settings?.burst_seconds;
   return own !== undefined && Number.isFinite(Number(own)) ? Number(own) : config.burstSeconds;
 };
 
-/** Lo que hace el bot con cada evento. Exportado para poder probarlo sin servidor. */
+/** What the bot does with each event. Exported so it can be tested without a server. */
 export async function handleEvent(tenant: Tenant, payload: any, client?: ChatwootClient) {
   const event: string = payload.event;
   const conversation = payload.conversation ?? {};
   const conversationId: number | undefined = conversation.id ?? payload.id;
-  if (!conversationId) return { action: "ignored", why: "sin conversación" };
+  if (!conversationId) return { action: "ignored", why: "no conversation" };
 
   if (event === "message_created") {
-    if (payload.private) return { action: "ignored", why: "nota privada" };
+    if (payload.private) return { action: "ignored", why: "private note" };
 
     if (payload.message_type === "outgoing") {
       const content = String(payload.content ?? "").trim();
-      if (!content) return { action: "ignored", why: "mensaje sin texto" };
-      // Respuestas de asesores humanos: se guardan para aprender de ellas y cierran lo que el cliente había escrito.
-      if (payload.sender?.type === "agent_bot") return { action: "ignored", why: "mensaje del bot" };
+      if (!content) return { action: "ignored", why: "empty message" };
+      // Replies from human agents: stored to learn from them, and they close what the customer had written.
+      if (payload.sender?.type === "agent_bot") return { action: "ignored", why: "bot message" };
       await saveMessage(tenant.id, { conversationId, chatwootMessageId: payload.id, role: "human", content });
       await markHandled(tenant.id, conversationId);
       return { action: "stored" };
     }
     if (payload.message_type !== "incoming") return { action: "ignored", why: payload.message_type };
 
-    // En Chatwoot, "pending" significa que la conversación la atiende el bot.
+    // In Chatwoot, "pending" means the bot is handling the conversation.
     const botActive = !conversation.status || conversation.status === "pending";
-    // Antes de transcribir o describir adjuntos: un webhook repetido no debe costar otra llamada al modelo.
-    if (await messageExists(tenant.id, payload.id)) return { action: "ignored", why: "mensaje repetido" };
+    // Before transcribing or describing attachments: a repeated webhook must not cost another model call.
+    if (await messageExists(tenant.id, payload.id)) return { action: "ignored", why: "duplicate message" };
     const { text, notes } = await messageText(payload);
-    if (!text) return { action: "ignored", why: "mensaje sin texto" };
+    if (!text) return { action: "ignored", why: "empty message" };
     const id = await saveMessage(tenant.id, {
       conversationId, chatwootMessageId: payload.id, role: "customer", content: text, handled: !botActive,
     });
-    if (id === null) return { action: "ignored", why: "mensaje repetido" };
+    if (id === null) return { action: "ignored", why: "duplicate message" };
     for (const n of notes) await logEvent(tenant.id, conversationId, "media", n);
-    if (!botActive) return { action: "stored", why: "la atiende un humano" };
+    if (!botActive) return { action: "stored", why: "a human is handling it" };
 
-    // La gente escribe en ráfagas: se espera un poco y responde solo el último mensaje, por todos.
+    // People type in bursts: wait a little, and only the latest message answers for all of them.
     const wait = burstSecondsFor(tenant);
     if (wait > 0) {
       await sleep(wait * 1000);
@@ -75,7 +75,7 @@ export async function handleEvent(tenant: Tenant, payload: any, client?: Chatwoo
         sources: reply.sources.map((s) => s.document_id), tools: reply.tools.map((t) => t.name),
       };
       if (reply.kind === "handoff") {
-        await cw.sendPrivateNote(conversationId, `Replyline pasó la conversación a un humano (${reply.category}). Motivo: ${reply.reason}`);
+        await cw.sendPrivateNote(conversationId, `Replyline handed this conversation to a human (${reply.category}). Reason: ${reply.reason}`);
         await cw.handoff(conversationId);
         await logEvent(tenant.id, conversationId, "handoff", { ...base, reason: reply.reason, category: reply.category });
         return { action: "handoff", reason: reply.reason, category: reply.category, messages: burst.length };
@@ -87,7 +87,7 @@ export async function handleEvent(tenant: Tenant, payload: any, client?: Chatwoo
 
   if (event === "conversation_status_changed" && (payload.status ?? conversation.status) === "resolved") {
     await logEvent(tenant.id, conversationId, "resolved");
-    if (!config.learnOnResolve) return { action: "resolved", why: "aprendizaje apagado" };
+    if (!config.learnOnResolve) return { action: "resolved", why: "learning is off" };
     const faqs = await learnFromConversation(tenant.id, conversationId);
     return { action: "learned", faqs: faqs.length };
   }
@@ -103,14 +103,17 @@ export function createApp() {
     let tenant: Tenant;
     try {
       tenant = await getTenant(c.req.param("slug"));
-    } catch {
-      return c.json({ error: "empresa desconocida" }, 404);
+    } catch (e) {
+      if (e instanceof TenantNotFoundError) return c.json({ error: "unknown tenant" }, 404);
+      // A decryption or database error: the tenant exists, so Chatwoot should retry later.
+      console.error(`[${c.req.param("slug")}]`, e);
+      return c.json({ error: "server error" }, 500);
     }
-    if (!safeEqual(c.req.query("secret") ?? "", tenant.webhook_secret)) return c.json({ error: "no autorizado" }, 401);
+    if (!safeEqual(c.req.query("secret") ?? "", tenant.webhook_secret)) return c.json({ error: "unauthorized" }, 401);
 
     const payload: any = await c.req.json().catch(() => null);
-    if (!payload) return c.json({ error: "cuerpo inválido" }, 400);
-    // Chatwoot espera una respuesta rápida: se procesa en segundo plano.
+    if (!payload) return c.json({ error: "invalid body" }, 400);
+    // Chatwoot expects a fast response: the event is processed in the background.
     handleEvent(tenant, payload).catch(async (e) => {
       console.error(`[${tenant.slug}]`, e);
       await logEvent(tenant.id, payload.conversation?.id ?? null, "error", { message: String(e?.message ?? e) }).catch(() => {});

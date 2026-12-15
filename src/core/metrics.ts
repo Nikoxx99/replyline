@@ -1,18 +1,18 @@
-// Métricas por empresa sobre el registro de eventos: qué tanto resuelve solo, por qué pasa a humano
-// y qué preguntan los clientes que el conocimiento todavía no responde.
+// Per-tenant metrics over the event log: how much the agent resolves alone, why it hands off
+// to a human, and what customers ask that the knowledge base does not answer yet.
 import { query } from "./db.js";
 
 export type Metrics = {
   days: number;
-  conversations: number;          // conversaciones que atendió Replyline en el periodo
-  withoutHuman: number;           // de esas, cuántas no pasaron a humano ni tuvieron respuesta de un asesor
-  resolutionRate: number;         // withoutHuman / conversations (0 a 1)
-  answers: number;                // respuestas enviadas
-  handoffs: number;               // traspasos a humano
-  resolved: number;               // conversaciones marcadas como resueltas en Chatwoot
+  conversations: number;          // conversations Replyline handled in the period
+  withoutHuman: number;           // of those, how many never reached a human and got no reply from an agent
+  resolutionRate: number;         // withoutHuman / conversations (0 to 1)
+  answers: number;                // answers sent
+  handoffs: number;               // handoffs to a human
+  resolved: number;               // conversations marked resolved in Chatwoot
   handoffReasons: { category: string; count: number }[];
   unanswered: { question: string; count: number; last: Date }[];
-  topDocuments: { id: string; title: string; count: number }[]; // documento principal de cada respuesta
+  topDocuments: { id: string; title: string; count: number }[]; // main document behind each answer
   tools: { name: string; count: number }[];
   media: { kind: string; ok: number; failed: number }[];
   daily: { day: string; answers: number; handoffs: number }[];
@@ -38,11 +38,11 @@ export async function getMetrics(tenantId: string, days = 30): Promise<Metrics> 
     query<{ kind: string; n: number }>(
       `SELECT kind, count(*)::int AS n FROM agent_events WHERE tenant_id=$1 AND created_at >= ${since} GROUP BY kind`, p),
     query<{ category: string; count: number }>(
-      `SELECT coalesce(detail->>'category','otro') AS category, count(*)::int AS count FROM agent_events
+      `SELECT coalesce(detail->>'category','other') AS category, count(*)::int AS count FROM agent_events
        WHERE tenant_id=$1 AND kind='handoff' AND created_at >= ${since} GROUP BY 1 ORDER BY 2 DESC`, p),
     query<{ question: string; count: number; last: Date }>(
       `SELECT min(detail->>'question') AS question, count(*)::int AS count, max(created_at) AS last FROM agent_events
-       WHERE tenant_id=$1 AND kind='handoff' AND detail->>'category'='sin_informacion' AND created_at >= ${since}
+       WHERE tenant_id=$1 AND kind='handoff' AND detail->>'category'='no_info' AND created_at >= ${since}
          AND coalesce(detail->>'question','') <> ''
        GROUP BY lower(regexp_replace(detail->>'question', '[^[:alnum:]]+', ' ', 'g'))
        ORDER BY count(*) DESC, max(created_at) DESC LIMIT 20`, p),
@@ -87,12 +87,12 @@ export async function getMetrics(tenantId: string, days = 30): Promise<Metrics> 
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {
-  sin_informacion: "No sabía la respuesta",
-  pide_persona: "Pidió una persona",
-  reclamo: "Reclamo",
-  pago: "Pago",
-  molesto: "Cliente molesto",
-  otro: "Otro motivo",
+  no_info: "Didn't know the answer",
+  asked_for_human: "Asked for a person",
+  complaint: "Complaint",
+  payment: "Payment",
+  upset: "Upset customer",
+  other: "Other reason",
 };
 
 export const pct = (x: number) => `${Math.round(x * 100)}%`;

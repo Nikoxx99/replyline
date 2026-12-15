@@ -1,0 +1,5 @@
+[
+  { "question": "How much is shipping within the city?", "must_include": ["$8"], "source": "Shipping and delivery" },
+  { "question": "Are you open on Sundays?", "must_include": ["Sundays"], "source": "Opening hours and stores" },
+  { "question": "I want to file a complaint about a charge", "expect": "handoff" }
+]

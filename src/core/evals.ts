@@ -1,5 +1,5 @@
-// Evaluaciones: preguntas de prueba por empresa con lo que se espera del agente.
-// Sirven para comprobar que un cambio en el conocimiento, las instrucciones o el modelo no empeoró nada.
+// Evals: per-tenant test questions with what the agent is expected to do.
+// They check that a change to the knowledge, the instructions or the model did not make anything worse.
 import { query } from "./db.js";
 import { answer } from "./agent.js";
 import { modelLabel } from "./llm.js";
@@ -24,9 +24,9 @@ export type EvalRun = { id: string; model: string; total: number; passed: number
 const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ");
 
 export async function addCase(tenantId: string, input: EvalCaseInput): Promise<EvalCase> {
-  if (!input.question?.trim()) throw new Error("La pregunta no puede ir vacía.");
+  if (!input.question?.trim()) throw new Error("The question cannot be empty.");
   const expect = input.expect ?? "answer";
-  if (!["answer", "handoff"].includes(expect)) throw new Error(`Valor de "espera" inválido: ${expect}.`);
+  if (!["answer", "handoff"].includes(expect)) throw new Error(`Invalid "expect" value: ${expect}. Use answer or handoff.`);
   const { rows } = await query<EvalCase>(
     `INSERT INTO eval_cases (tenant_id, question, expect, must_include, must_not_include, expected_source)
      VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
@@ -43,56 +43,57 @@ export async function deleteCase(tenantId: string, idOrPrefix: string): Promise<
   const { rows } = await query<EvalCase>(
     "SELECT * FROM eval_cases WHERE tenant_id=$1 AND id::text LIKE $2 || '%' LIMIT 2", [tenantId, idOrPrefix],
   );
-  if (rows.length !== 1) throw new Error(rows.length ? `El prefijo ${idOrPrefix} es ambiguo.` : `No encontré la prueba ${idOrPrefix}.`);
+  if (rows.length !== 1) throw new Error(rows.length ? `The prefix ${idOrPrefix} is ambiguous.` : `Eval case ${idOrPrefix} not found.`);
   await query("DELETE FROM eval_cases WHERE tenant_id=$1 AND id=$2", [tenantId, rows[0].id]);
   return rows[0];
 }
 
-/** Archivo JSON: [{ "pregunta", "espera": "respuesta"|"humano", "debe_incluir": [], "no_debe_incluir": [], "fuente" }] */
+/** JSON file: [{ "question", "expect": "answer"|"handoff", "must_include": [], "must_not_include": [], "source" }] */
 export function parseCasesFile(text: string): EvalCaseInput[] {
   const data = JSON.parse(text);
-  if (!Array.isArray(data)) throw new Error("El archivo debe ser un arreglo JSON de pruebas.");
+  if (!Array.isArray(data)) throw new Error("The file must be a JSON array of eval cases.");
   return data.map((d: any, i: number) => {
-    const question = d.pregunta ?? d.question;
-    if (!question) throw new Error(`La prueba ${i + 1} no tiene "pregunta".`);
-    const rawExpect = String(d.espera ?? d.expect ?? "respuesta").toLowerCase();
-    const expect = ["humano", "handoff", "traspaso"].includes(rawExpect) ? "handoff" : "answer";
+    const question = d.question;
+    if (!question) throw new Error(`Case ${i + 1} has no "question".`);
+    const rawExpect = String(d.expect ?? "answer").toLowerCase();
+    if (!["answer", "handoff"].includes(rawExpect)) throw new Error(`Case ${i + 1}: "expect" must be answer or handoff.`);
+    const expect = rawExpect as "answer" | "handoff";
     return {
       question, expect,
-      mustInclude: d.debe_incluir ?? d.must_include ?? [],
-      mustNotInclude: d.no_debe_incluir ?? d.must_not_include ?? [],
-      expectedSource: d.fuente ?? d.expected_source ?? null,
+      mustInclude: d.must_include ?? [],
+      mustNotInclude: d.must_not_include ?? [],
+      expectedSource: d.source ?? null,
     };
   });
 }
 
 export const caseToFile = (c: EvalCase) => ({
-  pregunta: c.question, espera: c.expect === "handoff" ? "humano" : "respuesta",
-  debe_incluir: c.must_include, no_debe_incluir: c.must_not_include, fuente: c.expected_source ?? undefined,
+  question: c.question, expect: c.expect,
+  must_include: c.must_include, must_not_include: c.must_not_include, source: c.expected_source ?? undefined,
 });
 
-/** Califica una respuesta contra lo esperado. Exportado para probarlo sin modelo. */
+/** Grades an answer against the expectation. Exported so it can be tested without a model. */
 export function grade(c: Pick<EvalCase, "expect" | "must_include" | "must_not_include" | "expected_source">, r: {
   kind: "answer" | "handoff"; text: string; sources: { document_id: string; title: string }[];
 }): string[] {
   const failures: string[] = [];
-  if (c.expect !== r.kind) failures.push(c.expect === "handoff" ? "debía pasar a un humano y respondió" : "debía responder y pasó a un humano");
+  if (c.expect !== r.kind) failures.push(c.expect === "handoff" ? "should have handed off but answered" : "should have answered but handed off");
   if (r.kind === "answer") {
     const text = norm(r.text);
-    for (const w of c.must_include) if (!text.includes(norm(w))) failures.push(`no menciona "${w}"`);
-    for (const w of c.must_not_include) if (text.includes(norm(w))) failures.push(`menciona "${w}"`);
+    for (const w of c.must_include) if (!text.includes(norm(w))) failures.push(`does not mention "${w}"`);
+    for (const w of c.must_not_include) if (text.includes(norm(w))) failures.push(`mentions "${w}"`);
   }
   if (c.expected_source) {
     const want = norm(c.expected_source);
     const found = r.sources.some((s) => s.document_id.startsWith(c.expected_source!) || norm(s.title) === want);
-    if (!found) failures.push(`no encontró el documento "${c.expected_source}"`);
+    if (!found) failures.push(`did not find the document "${c.expected_source}"`);
   }
   return failures;
 }
 
 export async function runEvals(tenant: Tenant, onResult?: (r: EvalResult) => void): Promise<EvalRun> {
   const cases = await listCases(tenant.id);
-  if (!cases.length) throw new Error("No hay pruebas. Agrega una con: replyline eval agregar \"<pregunta>\"");
+  if (!cases.length) throw new Error("No eval cases yet. Add one with: replyline eval add \"<question>\"");
   const results: EvalResult[] = [];
   for (const c of cases) {
     let result: EvalResult;

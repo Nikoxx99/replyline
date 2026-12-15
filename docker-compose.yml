@@ -19,7 +19,7 @@ services:
       - "3000:3000"
     depends_on:
       - db
-    command: ["sh", "-c", "node dist/cli/index.js db migrar && node dist/cli/index.js servir"]
+    command: ["sh", "-c", "node dist/cli/index.js db migrate && node dist/cli/index.js serve"]
 
 volumes:
   replyline-db:
