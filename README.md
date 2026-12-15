@@ -5,33 +5,39 @@
   </picture>
 </h1>
 
-Open-source AI agent that answers your customers on WhatsApp, Instagram, Messenger and every other channel you run through [Chatwoot](https://www.chatwoot.com/). It comes with:
+Open-source engine for AI agents and menu chatbots that answer your customers on any messaging channel, and hand the rest to your people. Chatwoot is built in from day one, so WhatsApp, Instagram, Messenger, Telegram, email and the web widget work out of the box; any other app plugs in through a small HTTP API.
 
-- **A knowledge base per tenant** (RAG on Postgres + pgvector), isolated per business from day one. Load it from Markdown, text, PDF, Word or web pages.
-- **Tools**: the agent calls the business API live (orders, stock, bookings) when a question needs it.
-- **Messages the way people write them**: it waits for the customer to finish a burst of messages and answers them together; it understands voice notes (transcription) and images.
-- **Learning from chats**: when a conversation is resolved, Replyline proposes FAQs from what your human agents answered. Nothing enters the knowledge base until a person approves it, from the CLI or the web panel.
-- **Handoff to a human**: when it does not know, when the customer asks for a person or when the topic is sensitive, it leaves an internal note with the reason and hands the conversation to your agents in Chatwoot.
-- **Any language**: the agent answers in the customer's language, and each tenant picks the full-text search language of its knowledge base.
-- **Metrics and evals**: resolution rate without a human, handoff reasons, unanswered questions, and automated evals with test questions per tenant.
-- **Post-quantum encryption of stored secrets**: Chatwoot bot tokens, webhook secrets and tool headers are encrypted with hybrid ML-KEM-1024 + X25519 and AES-256-GCM.
-- **A CLI and a web panel**, so each business manages everything without touching code.
+Use it as an **AI agent** (any model through the [AI SDK](https://ai-sdk.dev)), as a **menu chatbot** ("1. Track my order, 2. Talk to sales"), or both in the same conversation. It is small: one Node process and Postgres (no Redis, no queue), a 54 MB Docker image with no runtime dependencies that starts in about 90 ms and idles at 60-75 MB of RAM, where typical bot platforms ship 350 MB to 1.5 GB images ([numbers](docs/performance.md)). It is CLI-first and JSON in and out, so people and AI assistants change it with the same commands.
+
+- **Menu flows**: declarative JSON with menus, questions with validation, API calls, branches, Chatwoot actions, AI and human handoffs. Native buttons where the channel has them, numbered lists everywhere else. A published JSON Schema and `flow test` let an AI write and check flows on its own.
+- **An AI agent with a knowledge base per tenant** (RAG on Postgres + pgvector). Load it from Markdown, text, PDF, Word or web pages.
+- **Tools**: the agent and the flows call the business API live (orders, stock, bookings). Parameters such as the customer's phone can be filled by the server and hidden from the model.
+- **Never leaves a customer hanging**: every message and its turn are stored before the channel gets its OK; a worker picks up what a crash or a deploy left behind, retries, and hands the conversation to a person if it still cannot answer.
+- **Messages the way people write them**: it waits for a burst of messages and answers them together; it understands voice notes and images.
+- **Hands off like a colleague**: to a Chatwoot team, with labels, priority and a private note with what it learned; it steps aside as soon as a person replies.
+- **Learning from chats**: resolved conversations propose FAQs; nothing enters the knowledge base until a person approves it.
+- **Any language**: the agent answers in the customer's language; flows and handoff messages are written by each business.
+- **Metrics and evals**: resolution rate without a human, handoff reasons, unanswered questions and automated evals per tenant.
+- **Secure by default**: signed Chatwoot webhooks, per-tenant API keys, and post-quantum encryption (ML-KEM-1024 + X25519 + AES-256-GCM) of every stored secret.
 
 License: Apache 2.0.
 
 ## How it fits
 
 ```
-WhatsApp / Instagram / Messenger / ...
-            │
-         Chatwoot  ──(Agent Bot webhook)──►  Replyline  ──►  Postgres + pgvector
-            ▲                                │    │          (knowledge, chats, FAQs, metrics)
-            └──────── answer / handoff ──────┘    └──► Business API (tools)
-                                             ▲
-                           replyline (CLI) and web panel, used by the business
+ WhatsApp · Instagram · Messenger · Telegram · Email · Web
+                         │
+                     Chatwoot ──(Agent Bot webhook, signed)──┐
+                         ▲                                   ▼
+                         └──── replies, buttons, handoff ── Replyline ──► Postgres + pgvector
+                                                             ▲   │        (knowledge, chats, flows,
+ Your app (web chat, mobile, your own WhatsApp or Telegram)  │   │         turns, FAQs, metrics)
+            └──── POST /v1/tenants/<slug>/messages ──────────┘   └──► Business API (tools)
+                                                             ▲
+                                 replyline (CLI), web panel and AI assistants
 ```
 
-Chatwoot already unifies the channels (including WhatsApp coexistence), so Replyline never talks to Meta directly: it receives Chatwoot events and answers through its API. More in [docs/architecture.md](docs/architecture.md).
+Each channel is a small adapter over one core: the flow engine, the agent, durable turns and handoffs are the same for all of them. More in [docs/architecture.md](docs/architecture.md).
 
 ## Get started in 5 minutes
 
@@ -46,32 +52,153 @@ docker compose up -d db         # Postgres with pgvector
 pnpm replyline db migrate
 ```
 
-Create your tenant and load its knowledge:
+Create a tenant, load what it knows and, if you want, a menu:
 
 ```bash
-pnpm replyline tenant create my-shop -n "My Shop" \
-  --chatwoot-url https://chat.myshop.com --account 1 --bot-token <AGENT_BOT_TOKEN> \
-  --instructions examples/instructions.md --language english
-
+pnpm replyline tenant create my-shop -n "My Shop" --instructions examples/instructions.md --language english
 export REPLYLINE_TENANT=my-shop
 pnpm replyline kb import examples/knowledge        # .md .txt .pdf .docx .html
 pnpm replyline kb crawl https://myshop.com/shipping --pages 20
-pnpm replyline kb search "how much is shipping"
-pnpm replyline ask "Do you ship to Chicago?"
+pnpm replyline flow import examples/flows/support.json --entry
+pnpm replyline chat --say "hi" --say "2" --say "Do you ship to Chicago?"
 ```
 
-Start the server (webhooks and panel) and connect it to Chatwoot:
+Start the server (Chatwoot webhooks, HTTP API, web panel and the turn worker):
 
 ```bash
 pnpm serve
-pnpm replyline tenant webhook my-shop --base-url https://bot.myshop.com
 ```
 
-In Chatwoot: **Settings → Bots → Add bot**, paste that URL as the *Webhook URL*, copy the bot token into `tenant edit my-shop --bot-token ...` and assign the bot to your inboxes (WhatsApp, Instagram, Messenger). To learn when conversations are resolved too, create a webhook in **Integrations → Webhooks** with the same URL and the *Conversation Status Changed* event.
+### With Chatwoot
 
-Replyline handles conversations in **Pending** status. When it hands off, it moves them to **Open**. An agent can give a conversation back to the bot by setting it to Pending again.
+One command creates the bot in your Chatwoot account, puts it on your inboxes and stores its token and its signing secret (encrypted). It needs an administrator's access token (Chatwoot → Profile settings → Access token) once; it is never stored.
+
+```bash
+export CHATWOOT_API_TOKEN=...      # or pipe it on stdin
+pnpm replyline chatwoot connect my-shop --url https://chat.myshop.com --account 1 \
+  --base-url https://bot.myshop.com --inboxes all
+pnpm replyline chatwoot status my-shop
+```
+
+Replyline answers conversations in **Pending** status and moves them to **Open** when it hands off. An agent gives a conversation back to the bot by setting it to Pending again. Prefer the Chatwoot UI? Create the bot in **Settings → Bots** with the URL from `tenant webhook my-shop` and pass its token with `tenant edit my-shop --bot-token ...`.
+
+### With any other app
+
+```bash
+pnpm replyline tenant api-key my-shop     # prints the key once, with a curl example
+```
+
+```bash
+curl -X POST https://bot.myshop.com/v1/tenants/my-shop/messages \
+  -H "Authorization: Bearer rlk_..." -H "Content-Type: application/json" \
+  -d '{"conversation_id": "user-42", "message": {"id": "m1", "text": "Hi!"}, "contact": {"name": "Ana"}}'
+```
+
+```json
+{
+  "conversation_id": "user-42",
+  "status": "bot",
+  "replies": [{ "text": "Hi Ana! How can we help you today?\n\n1. Track my order\n2. Ask a question", "options": [{ "title": "Track my order", "value": "Track my order" }, { "title": "Ask a question", "value": "Ask a question" }] }],
+  "actions": [],
+  "result": "answered"
+}
+```
+
+See [The HTTP API channel](#the-http-api-channel) for the details.
 
 Installed as a global command (`pnpm build && pnpm link --global`), all of the above is just `replyline ...`.
+
+## Menu flows
+
+A flow is a JSON graph of nodes. The engine walks it with each customer message, with no model call unless a node asks for the AI agent. Start from [examples/flows/support.json](examples/flows/support.json); its schema is [flow.schema.json](flow.schema.json) (`replyline flow schema`).
+
+```json
+{
+  "id": "support",
+  "start": "welcome",
+  "keywords": ["menu", "0"],
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "text": "Hi {{contact.name}}! How can we help you today?",
+      "options": [
+        { "label": "Track my order", "next": "ask_order", "match": ["order", "tracking"] },
+        { "label": "Ask a question", "next": "ai" },
+        { "label": "Talk to a person", "next": "human" }
+      ],
+      "fallback": "agent"
+    },
+    "ask_order": { "type": "ask", "text": "What is your order number?", "var": "order", "validate": "number", "next": "lookup" },
+    "lookup": { "type": "tool", "tool": "lookup_order", "args": { "number": "{{vars.order}}" }, "var": "info", "next": "show", "on_error": "human" },
+    "show": { "type": "message", "text": "Order {{vars.order}}: {{vars.info.status}}." },
+    "ai": { "type": "agent", "text": "Sure, ask me anything.", "instructions": "Help with products, shipping and returns." },
+    "human": { "type": "handoff", "category": "asked_for_human", "team_id": 3, "labels": ["menu"], "priority": "high" }
+  }
+}
+```
+
+| Node | What it does |
+|---|---|
+| `message` | Sends text, then goes to `next` (none ends the flow) |
+| `menu` | Shows options and waits. Accepts the number, the label, a button tap or a `match` word. `fallback`: `retry` (ask again), `agent` (the AI answers the side question and the menu stays) or `classify` (the AI picks the option) |
+| `ask` | Asks and stores the answer in `vars.<var>`. `validate`: `text`, `number`, `email`, `phone` or `{ "pattern": "..." }`; pulls the value out of a sentence ("it's 4521" → `4521`). `save_to_attribute` copies it to the Chatwoot conversation |
+| `tool` | Calls one of the tenant's tools with `{{templates}}`; the JSON reply is in `vars.<var>`; `on_error` on failures |
+| `branch` | Goes to the first case that matches (`equals`, `contains`, `matches`, `exists`), or `else` |
+| `action` | Changes the conversation: labels, custom attributes, team or agent, priority, status |
+| `agent` | Hands the conversation to the AI agent, with optional extra `instructions` |
+| `handoff` | Hands it to a person: customer message, private note with what the flow captured, team, labels, priority |
+| `end` | Says goodbye and ends the flow; the next message starts over |
+
+Templates: `{{contact.name}}`, `{{contact.email}}`, `{{contact.phone}}`, `{{vars.<name>}}` (also nested: `{{vars.info.status}}`), `{{conversation.id}}` and `{{input}}`.
+
+- **Buttons.** On WhatsApp, the web widget, Telegram and Messenger, menus go out as native buttons or lists (Chatwoot `input_select`); the numbered list stays in the text for every other channel. WhatsApp cuts button titles at 20 characters, and `flow validate` warns about it.
+- **Which flow answers.** A message that matches a flow's `keywords` starts it; otherwise an active flow continues; otherwise the tenant's entry flow (`flow entry <id>`) starts; otherwise the AI agent answers. Without an entry flow, nothing changes for existing tenants. A flow left idle for `FLOW_TIMEOUT_MINUTES` (a day by default) starts over.
+- **Without an AI model.** Flows never need one unless they use `agent` nodes or the `agent`/`classify` fallbacks, so a pure menu bot runs with no API key at all.
+
+Write and check flows from the terminal, or let an AI assistant do it:
+
+```bash
+replyline flow schema -o flow.schema.json
+replyline flow validate flows/support.json --json            # errors with their path; exit code 1 when invalid
+replyline flow test flows/support.json --say hi --say 1 --say "it's 4521" --buttons
+replyline flow import flows/support.json --entry
+replyline flow show support -o flows/support.json             # edit, validate, import again (the version goes up)
+```
+
+## The HTTP API channel
+
+Any app can use the same flows, agent, tools and handoffs. Each tenant has one key (`tenant api-key <slug>`, only its hash is stored).
+
+`POST /v1/tenants/<slug>/messages` with `Authorization: Bearer rlk_...`:
+
+| Field | |
+|---|---|
+| `conversation_id` | Your id for the conversation (user id, phone number...) |
+| `message.id` | Your id for the message: a repeated id is not answered twice |
+| `message.text`, `message.attachments` | Text, and images or voice notes as `{ "type": "image" \| "audio", "url": "..." }` |
+| `role` | `customer` (default) or `agent`, when a person from the business replied in your app |
+| `contact` | `name`, `email`, `phone`, `id`: used by flows, templates and server-bound tool parameters |
+| `buttons` | Whether your app shows menu options as buttons (default `true`) |
+
+The response carries `replies` (with `options` for menus), `status` (`bot`, `human` or `resolved`), `handoff` (category, reason and the note for your team) and `actions` (labels, team, priority, attributes) for your app to apply. While the status is `human`, messages are stored but not answered. `POST /v1/tenants/<slug>/conversations/<id>/status` with `{"status": "bot" | "human" | "resolved"}` gives the conversation back to the bot or closes it (resolving proposes FAQs). A `503` means the message is stored but could not be answered yet: send it again with the same `message.id`.
+
+## Chatwoot
+
+- **Statuses.** The bot handles **Pending** conversations and moves them to **Open** on handoff.
+- **A person takes over.** When an agent replies in a Pending conversation (also from the WhatsApp phone app), Replyline moves it to Open and drops whatever it was about to say. Automation rules and campaigns do not count as people. Turn it off with `tenant edit <slug> --no-human-takeover`.
+- **Handoff routing.** `tenant edit <slug> --handoff-team 3 --handoff-labels bot-handoff --handoff-priority high` applies to every handoff; a flow's `handoff` node can override them.
+- **Where the bot answers.** `--inboxes 1,4` limits it to some inboxes; `--skip-labels vip,legal` keeps it out of conversations with those labels.
+- **Loop guard.** After `--max-bot-turns` replies in 10 minutes in one conversation (15 by default), usually another bot or an auto-reply on the other side, it hands off.
+- **Signed webhooks.** On Chatwoot 4.13+ every webhook carries `X-Chatwoot-Signature`; with the secret stored by `chatwoot connect`, Replyline rejects unsigned, forged or replayed calls. The secret in the URL protects older versions.
+- **What a bot token can do.** Chatwoot lets bot tokens send messages, change status, priority, assignments, labels (4.15+) and custom attributes; it never lets them update contacts or list messages. Flows store what they capture on the conversation's custom attributes for that reason.
+- **Resolved conversations.** Since Chatwoot 4.13 the bot receives status changes; for older versions add `--status-webhook` to `chatwoot connect`. Either way a resolved conversation is learned from once.
+
+## Reliability
+
+- **Nothing is lost between the webhook and the answer.** The message, its attachments and its turn are stored before Chatwoot gets its 200. If that fails, Chatwoot gets a 500 and retries (and opens the conversation for people after its last try).
+- **Turns survive crashes and deploys.** The instance that received the message answers it right away; a worker in every instance picks up turns left behind, with a lease so no two instances answer the same turn. `serve` finishes the turns in progress on SIGTERM.
+- **Retries, then a person.** A failed turn (model, tool or Chatwoot error) is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why.
+- **Scales out.** Run as many instances as you need against the same Postgres: bursts, turns and migrations coordinate through it.
 
 ## What it does with each message
 
@@ -90,7 +217,7 @@ The agent replies in the language the customer writes in. Two settings make each
 
 ## Secrets and encryption
 
-Replyline stores three kinds of secrets in Postgres: the Chatwoot bot token, the webhook secret of each tenant, and the headers of each tool (usually API keys). All of them are encrypted at rest with the `pq1` scheme:
+Replyline stores four kinds of secrets in Postgres: the Chatwoot bot token and its signing secret, the webhook secret of each tenant, and the headers of each tool (usually API keys). API keys for the HTTP channel and panel links are stored only as hashes. All of them are encrypted at rest with the `pq1` scheme:
 
 - **ML-KEM-1024** (FIPS 203, the parameter set NSA's CNSA 2.0 requires) encapsulates a fresh key for every value, so data stolen today cannot be decrypted by a future quantum computer.
 - **X25519** with an ephemeral key is combined with it, so the data stays safe even if someone finds a break in the lattice problems behind ML-KEM. Both secrets go through **HKDF-SHA-512**, bound to the ciphertexts, the public keys and the column name.
@@ -125,7 +252,9 @@ pnpm replyline tool test lookup_order --param number=4521
 pnpm replyline tool import examples/tools.json
 ```
 
-With `GET`, parameters that are not in the URL go in the query string; with `POST`, as JSON. The response is cut to 4,000 characters. Headers are stored encrypted and the CLI shows them masked. When the API fails or takes longer than `TOOL_TIMEOUT_MS`, the agent gets the error and decides (usually, ask for the data or hand off).
+Parameters that must come from the conversation, never from the model, are bound with `--bind`: `--bind phone=contact.phone` fills `phone` with the customer's number and hides it from the model, so a customer cannot ask for someone else's orders. Sources: `contact.phone`, `contact.email`, `contact.name`, `contact.id`, `conversation.id`, `conversation.channel` (in JSON: `{"name": "phone", "from": "contact.phone"}`).
+
+With `GET`, parameters that are not in the URL go in the query string; with `POST`, as JSON. The response is cut to 4,000 characters. Path values like `..` are rejected and redirects are followed only within the same site, because the headers carry the business's keys. Headers are stored encrypted and the CLI shows them masked. When the API fails or takes longer than `TOOL_TIMEOUT_MS`, the agent gets the error and decides (usually, ask for the data or hand off).
 
 ## Web panel
 
@@ -155,14 +284,19 @@ Run them before changing the model, the instructions or the knowledge, or in the
 
 ## The CLI
 
-Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Most have `--json` for scripts.
+Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands that print data take `--json`, and with `--json` errors are JSON too (`{"error": {"message": ...}}`), so scripts and AI assistants can drive Replyline.
 
 | Command | What it does |
 |---|---|
 | `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
 | `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
 | `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
-| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds` or `--handoff-message` |
+| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
+| `tenant api-key <slug>` | Creates the key for the HTTP API channel |
+| `chatwoot connect <slug> --url --account [--inboxes] [--base-url]` | Creates or updates the bot in Chatwoot, assigns inboxes and stores its token and signing secret |
+| `chatwoot status <slug>` | Which inboxes have the bot |
+| `flow schema / validate / import / list / show / test / entry / enable / disable / rm` | Menu flows (see [Menu flows](#menu-flows)) |
+| `chat [--say ...]` | Talks to the tenant end to end (flows, agent, tools, handoffs) |
 | `tenant list` | Lists tenants |
 | `tenant webhook <slug>` | Prints the URL to paste in Chatwoot |
 | `tenant panel <slug>` | Creates a private link to the web panel |
@@ -189,7 +323,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Most have 
 | `eval history` | Results of the latest runs |
 | `metrics [--days 30]` | Resolution without a human, handoff reasons and unanswered questions |
 | `ask <text>` | Asks the agent from the terminal, with its sources and tools |
-| `serve [-p port]` | Starts the webhook receiver and the web panel |
+| `serve [-p port]` | Starts the server: Chatwoot webhooks, the HTTP API, the web panel and the turn worker |
 
 A typical routine: export → edit the `.md` files in git → import again (it updates the same documents); once a day, review pending FAQs and unanswered questions in the panel; and before every big change, `eval run`.
 
@@ -214,9 +348,17 @@ Replyline ships as a self-contained code-split bundle (0 runtime npm dependencie
 DATABASE_URL=postgres://replyline:replyline@localhost:5432/replyline_test pnpm test
 ```
 
-Runs everything with fake models, a real Postgres and a fake server that plays Chatwoot, the business API and a website: loading Markdown, Word, PDF and web pages without duplicates; per-tenant search language; answers, handoffs and repeated webhooks; tools; bursts; voice notes and images; learning a FAQ and approving it in the panel; evals and metrics; and encryption (encrypted columns, plain-text migration, key rotation, wrong keys). GitHub CI runs the same on every PR.
+Runs everything with fake models, a real Postgres and a fake server that plays Chatwoot, the business API and a website: loading Markdown, Word, PDF and web pages without duplicates; per-tenant search language; answers, handoffs and repeated webhooks; tools; bursts; voice notes and images; learning a FAQ and approving it in the panel; evals and metrics; encryption (encrypted columns, plain-text migration, key rotation, wrong keys); menu flows (matching, validation, buttons, fallbacks, loops); durable turns (crash recovery, retries, giving up to a person); human takeover, signed webhooks, routing filters and the loop guard; the HTTP API channel; safe tools; and `chatwoot connect`. GitHub CI runs the same on every PR.
 
 ## Roadmap
+
+Done in v0.4:
+
+- [x] Channel-agnostic core, with Chatwoot built in and an HTTP API channel for any app.
+- [x] Menu flows with buttons, validation, tools, Chatwoot actions and AI or human handoffs.
+- [x] Durable turns: no message lost to a crash or a deploy, retries, and a person as the last resort.
+- [x] `chatwoot connect`, signed webhooks, human takeover, handoff routing, inbox and label filters, loop guard.
+- [x] Server-bound tool parameters and safer tool calls.
 
 Done in v0.3:
 
@@ -235,6 +377,10 @@ Done in v0.2:
 
 Next:
 
+- [ ] Config as code: `replyline export ./bot` and `apply ./bot --dry-run` for settings, flows, tools and evals.
+- [ ] Multi-turn evals that also cover flows.
+- [ ] Usage and cost limits per tenant, with a fallback model.
+- [ ] More channels without Chatwoot (WhatsApp Cloud API, Telegram) on the same `Channel` interface.
 - [ ] Scheduled refresh of web pages, not only with `kb refresh`.
 - [ ] OCR for scanned PDFs.
 - [ ] Tools that change data (bookings, new orders) with customer confirmation.

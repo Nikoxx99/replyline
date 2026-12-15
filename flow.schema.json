@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "start": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "keywords": {
+      "default": [],
+      "description": "messages that start this flow at any time, e.g. [\"menu\", \"0\"]",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "message"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "next": {
+                "description": "node to run next; none ends the flow",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "menu"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "options": {
+                "minItems": 1,
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "description": "what the customer sees; buttons show its first 20 characters"
+                    },
+                    "next": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    },
+                    "match": {
+                      "description": "extra words that pick this option, e.g. [\"price\", \"cost\"]",
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "next"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "buttons": {
+                "default": "auto",
+                "description": "auto: buttons where the channel shows them (WhatsApp, web widget, Telegram) and a numbered list elsewhere",
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "always",
+                  "never"
+                ]
+              },
+              "fallback": {
+                "default": "retry",
+                "description": "when the reply matches no option. retry: ask again. agent: the AI agent answers it and the menu stays. classify: the AI picks the option",
+                "type": "string",
+                "enum": [
+                  "retry",
+                  "agent",
+                  "classify"
+                ]
+              },
+              "retry_text": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "max_retries": {
+                "default": 2,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "on_fail": {
+                "description": "node after max_retries; by default the conversation goes to a human",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "options"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "ask"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "var": {
+                "type": "string",
+                "pattern": "^[a-z_][a-z0-9_]{0,47}$"
+              },
+              "validate": {
+                "default": "text",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "number",
+                      "email",
+                      "phone"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pattern": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "flags": {
+                        "type": "string",
+                        "pattern": "^[imsu]*$"
+                      }
+                    },
+                    "required": [
+                      "pattern"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "error_text": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "max_retries": {
+                "default": 2,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "on_fail": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "save_to_attribute": {
+                "description": "also saves it as a conversation custom attribute",
+                "type": "string",
+                "pattern": "^[a-z_][a-z0-9_]{0,47}$"
+              },
+              "next": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "var",
+              "next"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "tool"
+              },
+              "tool": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{1,47}$",
+                "description": "name of one of the tenant's tools"
+              },
+              "args": {
+                "default": {},
+                "description": "values with {{templates}}",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "var": {
+                "type": "string",
+                "pattern": "^[a-z_][a-z0-9_]{0,47}$"
+              },
+              "next": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "on_error": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type",
+              "tool",
+              "var",
+              "next"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "branch"
+              },
+              "cases": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string",
+                      "description": "a {{template}}, e.g. {{vars.plan}}"
+                    },
+                    "equals": {
+                      "type": "string"
+                    },
+                    "contains": {
+                      "type": "string"
+                    },
+                    "matches": {
+                      "type": "string"
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    },
+                    "next": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "next"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "else": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type",
+              "cases",
+              "else"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "action"
+              },
+              "add_labels": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "remove_labels": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "attributes": {
+                "description": "conversation custom attributes; values take {{templates}}",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "team_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "assignee_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "priority": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "urgent",
+                      "high",
+                      "medium",
+                      "low"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "pending",
+                  "resolved",
+                  "snoozed"
+                ]
+              },
+              "next": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "text": {
+                "description": "sent before the AI agent takes over",
+                "type": "string",
+                "maxLength": 4096
+              },
+              "instructions": {
+                "description": "extra instructions for the AI agent in this conversation",
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "handoff"
+              },
+              "text": {
+                "description": "for the customer; by default the tenant's handoff message",
+                "type": "string",
+                "maxLength": 4096
+              },
+              "category": {
+                "default": "asked_for_human",
+                "type": "string",
+                "enum": [
+                  "no_info",
+                  "asked_for_human",
+                  "complaint",
+                  "payment",
+                  "upset",
+                  "other"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "note": {
+                "description": "private note for the agents; by default what the flow captured",
+                "type": "string",
+                "maxLength": 4096
+              },
+              "team_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "assignee_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "labels": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "priority": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "urgent",
+                      "high",
+                      "medium",
+                      "low"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "end"
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "id",
+    "start",
+    "nodes"
+  ],
+  "additionalProperties": false
+}

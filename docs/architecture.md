@@ -4,14 +4,16 @@
 
 | Topic | Choice | Why |
 |---|---|---|
-| Channels | Chatwoot (Agent Bot + webhooks) | It already unifies WhatsApp (with coexistence), Instagram, Messenger and more, and it has the inbox for human agents. Replyline reimplements nothing from Meta. |
+| Channels | A `Channel` interface in the core; Chatwoot (Agent Bot + webhooks) built in, and an HTTP API channel for any app | Replyline is not tied to one inbox. Chatwoot comes first because it already unifies WhatsApp (with coexistence), Instagram, Messenger, Telegram and more, and it has the inbox for people; any other app sends one request per message and gets the replies back. |
+| Menu flows | Declarative JSON graphs run by a pure engine, validated with zod and published as JSON Schema | Deterministic menus cost nothing per message and never improvise; JSON plus a schema lets an AI write and check them. The engine returns outputs, effects and the next step, so the same code runs in production, in `flow test` and in the tests. |
+| Turns | `turn_jobs` in Postgres: one row per conversation, version bumped by each message, claimed with a lease | Durable without a queue service: crashes and deploys lose nothing, retries are built in, and many instances share the work with `SKIP LOCKED`. |
 | Language | TypeScript on Node 26 | One package for the CLI and the server. Node 26 ships OpenSSL 3.5, which has ML-KEM. |
 | Models | AI SDK (Apache 2.0) | Moving from OpenAI to Anthropic or a local model is one environment variable. A full agent framework (Mastra, VoltAgent) was left out to avoid depending on its roadmap and storage; it can be added later if several agents need orchestration. |
 | Knowledge | Postgres + pgvector | One database for knowledge, conversations and FAQs; easy to back up and to host. |
 | Search | Hybrid: vectors + full text in the tenant's language, fused with RRF | Vectors understand meaning; full text gets names, codes and prices right. The text search configuration (`english`, `spanish`, `simple`...) is per tenant. |
 | Multiple tenants | A `tenant_id` column in every table and one webhook URL per tenant with a secret | One installation serves several businesses without mixing their information. |
 | Learning | FAQ queue with human approval | Learning straight from chats would put mistakes and personal data into the RAG. Here a person approves, fixes or rejects from the CLI or the panel. |
-| Bursts | Short wait per conversation + a Postgres advisory lock | One answer per burst even with several Replyline instances, without queues or Redis. |
+| Bursts | The turn's `run_at` moves with every new message; a Postgres advisory lock per conversation | One answer per burst even with several Replyline instances, without queues or Redis. |
 | Images and audio | Turned into text on arrival | History, search, metrics and learning keep working with text; the answering model never needs to see files. |
 | Tools | Declarative HTTP (URL, method, parameters, headers) | A business connects its API without writing code; the AI SDK decides when to call it. |
 | Secrets at rest | Hybrid post-quantum encryption (ML-KEM-1024 + X25519 → HKDF-SHA-512 → AES-256-GCM) from `node:crypto` | Bot tokens and API keys stolen in a database dump stay unreadable, now and against a future quantum computer, with no third-party crypto. |
@@ -21,18 +23,20 @@
 
 ## The life of a message
 
-1. The customer writes on WhatsApp. Chatwoot creates or updates the conversation in **Pending** status (the bot handles it) and calls the webhook `POST /webhooks/chatwoot/<tenant>?secret=...`.
-2. Replyline loads the tenant, decrypts its secrets and checks the webhook secret. It answers Chatwoot right away and processes the event in the background. An unknown tenant gets 404; a key that cannot decrypt gets 500, so Chatwoot retries once the key is fixed.
-3. When the message has attachments, it downloads voice notes and transcribes them, and describes images with the model. Everything becomes text.
-4. It stores the message as unhandled. When Chatwoot sends the same message again, it is ignored.
-5. It waits `BURST_SECONDS`. If another customer message arrived meanwhile, this turn ends and the latest one answers.
-6. It takes the conversation lock, gathers the unhandled messages (the burst) and searches the tenant's knowledge (burst + the customer's latest messages).
-7. It builds the prompt with the tenant's instructions, the chunks found and its tools. The model can call tools for a few steps (`MAX_TOOL_STEPS`).
-8. When the model answers, it sends the answer through the Chatwoot API and marks the burst as handled.
-9. When the model replies `HANDOFF: [category] reason` (optionally followed by a line for the customer in their language), it sends the customer the tenant's handoff message or that line, leaves a private note with the category and the reason, and sets the conversation to **Open**.
-10. Messages from human agents also arrive by webhook; they are stored and close what the customer had written.
-11. When the conversation is marked **Resolved**, the model extracts reusable questions and answers, emails and phone numbers are removed, and they become **pending** FAQs.
-12. Someone at the business reviews them in the panel or with `replyline faq pending`. Approved ones become knowledge documents.
+1. The customer writes on WhatsApp. Chatwoot creates or updates the conversation in **Pending** status (the bot handles it) and calls the webhook `POST /webhooks/chatwoot/<tenant>?secret=...`, signed with `X-Chatwoot-Signature` on 4.13+.
+2. Replyline loads the tenant, decrypts its secrets, checks the URL secret and the signature, and limits the body to 1 MB. An unknown tenant gets 404; a key that cannot decrypt gets 500, so Chatwoot retries once the key is fixed.
+3. **Intake**, before answering 200: the message is stored as unhandled with its attachments (a repeated webhook is ignored), and the conversation's turn is created or postponed by `BURST_SECONDS`. If this fails Chatwoot gets a 500 and retries.
+4. The instance that received it waits out the burst and claims the turn with the version it created. If a newer message postponed it, the newer one answers for all of them. If the process dies, the worker in any instance claims the turn once it is due.
+5. Inside the conversation lock: attachments become text (voice notes transcribed, images described), the burst is gathered, and the loop guard checks how many replies the bot sent in the last 10 minutes.
+6. Routing: a flow keyword starts that flow; an active flow continues; the tenant's entry flow starts; otherwise the AI agent answers. A flow can pass a side question to the agent, hand the conversation to the agent, or hand it to a person.
+7. The agent searches the tenant's knowledge (hybrid search), builds the prompt with the tenant's instructions, the flow's extra instructions and the chunks found (marked as data), and may call tools for a few steps. Server-bound tool parameters come from the conversation, never from the model.
+8. Right before sending, Replyline checks the turn still exists (a person may have taken the conversation); then it delivers through the channel, applies effects (labels, attributes, team, priority) and marks the burst handled.
+9. A handoff sets the conversation to **Open** first, then sends the customer message, then the routing and the private note with the reason and what the flow captured.
+10. A failure retries the turn after 5 and 30 seconds; after the last attempt the conversation goes to a person with a note.
+11. Messages from people (agents or the WhatsApp phone app) close what the customer had written, cancel the bot's turn and move a Pending conversation to Open. Automations and campaigns are ignored.
+12. When the conversation is **Resolved**, its turn and flow session are cleared and the model proposes FAQs (emails and phone numbers removed) once. Someone reviews them in the panel or with `replyline faq pending`.
+
+The HTTP API channel follows the same steps 5 to 9 inside the request, with a `Channel` that collects replies, the handoff and the actions into the response. Its conversations get negative internal ids, so they never collide with Chatwoot's.
 
 ## Tables
 
@@ -43,6 +47,9 @@
 - `learned_faqs`: what was learned, with status `pending`, `approved` or `rejected`.
 - `agent_tools`: each tenant's tools (URL, method, parameters, and headers encrypted in `headers_enc`).
 - `eval_cases` and `eval_runs`: test questions and the results of each run.
+- `turn_jobs`: one pending turn per conversation (`run_at`, `version`, lease in `locked_until`, `attempts`, `last_error`, and the webhook's context).
+- `flows` and `flow_sessions`: each tenant's flows (JSON, versioned) and where each conversation is in them, with what it captured.
+- `channel_conversations`: conversations of channels other than Chatwoot, their negative internal id and who handles them (`bot`, `human`, `resolved`).
 - `agent_events`: log of answers, handoffs (with category and question), attachments, resolved conversations, learning and errors. Metrics come from here.
 
 ## Code
@@ -50,10 +57,15 @@
 ```
 src/
   cli/index.ts          CLI commands
-  channels/webhook.ts   webhook receiver, bursts and the logic of each event
-  channels/chatwoot.ts  Chatwoot API client
+  channels/webhook.ts   Chatwoot webhook receiver (intake, signatures, takeover) and the HTTP server
+  channels/chatwoot.ts  Chatwoot clients: the bot inside conversations, and the admin used by `chatwoot connect`
+  channels/api.ts       HTTP API channel for any app
+  cli/flows.ts          flow, chat and chatwoot commands
   panel/                web panel (FAQs, metrics, evals)
-  core/agent.ts         prompt, RAG, tools and the handoff decision
+  core/turn.ts          one turn: routing between flows and agent, delivery, handoffs; the Channel interface
+  core/jobs.ts          durable turns and the worker
+  core/flows.ts         flow schema, validation, storage, sessions and the engine
+  core/agent.ts         prompt, RAG, tools, the handoff decision and menu classification
   core/knowledge.ts     documents, chunking and hybrid search
   core/ingest.ts        PDF, Word, HTML and web pages to text
   core/media.ts         voice notes and images to text
@@ -74,9 +86,12 @@ test/                   unit and end-to-end tests (node:test)
 
 ## Security
 
-- Each tenant has its own webhook URL with a random secret, compared in constant time.
+- Each tenant has its own webhook URL with a random secret, compared in constant time. With the bot's signing secret (stored by `chatwoot connect`), every webhook must carry a valid `X-Chatwoot-Signature` no older than 5 minutes.
+- The HTTP API channel takes a per-tenant key (`rlk_...`); only its SHA-256 is stored. Requests are validated with a strict schema.
+- Tool parameters bound to the conversation (`from: contact.phone`...) are filled by the server and hidden from the model. Path values `.`, `..` and empty are rejected, redirects are followed only on the same origin and replies are read with a byte cap.
+- The knowledge in the prompt is marked as data, not instructions.
 - Every query filters by `tenant_id`.
-- Stored secrets (Chatwoot bot token, webhook secret, tool headers) are encrypted with the `pq1` scheme:
+- Stored secrets (Chatwoot bot token and signing secret, webhook secret, tool headers) are encrypted with the `pq1` scheme:
   - A fresh ML-KEM-1024 encapsulation and an ephemeral X25519 exchange per value. Both shared secrets go through HKDF-SHA-512 with a digest of both ciphertexts and both public keys, and the column name, as context (an X-Wing-style combiner). The value stays safe as long as either ML-KEM or X25519 holds.
   - AES-256-GCM with the column name as authenticated data: a value copied into another column, or tampered with, fails to decrypt.
   - Stored format: `pq1:<ML-KEM ciphertext>:<X25519 ephemeral>:<iv>:<tag>:<data>`, base64url.

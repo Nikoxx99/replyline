@@ -1,19 +1,23 @@
 {
   "name": "replyline",
-  "version": "0.3.0",
-  "description": "Open-source AI agent that answers customers on WhatsApp, Instagram, Messenger and every other Chatwoot channel, with per-tenant RAG, tools, voice notes, learning from conversations, metrics, evals, a web panel, a CLI and post-quantum encryption of stored secrets.",
+  "version": "0.4.0",
+  "description": "Open-source, channel-agnostic engine for AI agents and menu chatbots, with Chatwoot (WhatsApp, Instagram, Messenger, Telegram...) built in and an HTTP API for any app: per-tenant RAG, tools, flows, durable turns, voice notes, learning, evals, a CLI and post-quantum encryption of stored secrets.",
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "tsx src/cli/index.ts",
     "replyline": "tsx src/cli/index.ts",
     "serve": "tsx src/cli/index.ts serve",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/unit.test.ts test/e2e.test.ts",
-    "test:unit": "tsx --test test/unit.test.ts",
-    "bench": "tsx scripts/bench.ts"
+    "test": "tsx --test test/unit.test.ts test/flows.test.ts test/e2e.test.ts test/channels.test.ts",
+    "test:unit": "tsx --test test/unit.test.ts test/flows.test.ts",
+    "bench": "tsx scripts/bench.ts",
+    "smoke": "node scripts/smoke-bundle.mjs"
   },
   "keywords": [
+    "chatbot",
+    "omnichannel",
     "chatwoot",
+    "telegram",
     "whatsapp",
     "instagram",
     "messenger",

@@ -1,0 +1,91 @@
+{
+  "$schema": "../../flow.schema.json",
+  "id": "support",
+  "name": "Main menu",
+  "description": "Greets new conversations, tracks orders, answers questions with the AI agent and routes sales and complaints to people.",
+  "start": "welcome",
+  "keywords": ["menu", "0", "start"],
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "text": "Hi {{contact.name}}! How can we help you today?",
+      "options": [
+        { "label": "Track my order", "next": "ask_order", "match": ["order", "tracking", "shipment"] },
+        { "label": "Ask a question", "next": "ai" },
+        { "label": "Buy or get a quote", "next": "sales", "match": ["price", "quote", "buy"] },
+        { "label": "Talk to a person", "next": "human", "match": ["agent", "human", "person"] }
+      ],
+      "fallback": "agent",
+      "retry_text": "Please reply with the number of an option.",
+      "max_retries": 2,
+      "on_fail": "human"
+    },
+    "ask_order": {
+      "type": "ask",
+      "text": "What is your order number?",
+      "var": "order",
+      "validate": "number",
+      "error_text": "I need the order number, for example 4521.",
+      "save_to_attribute": "order_number",
+      "next": "lookup"
+    },
+    "lookup": {
+      "type": "tool",
+      "tool": "lookup_order",
+      "args": { "number": "{{vars.order}}" },
+      "var": "order_info",
+      "next": "show_order",
+      "on_error": "order_not_found"
+    },
+    "show_order": {
+      "type": "message",
+      "text": "Order {{vars.order}}: {{vars.order_info.status}}. Tracking: {{vars.order_info.tracking}}.",
+      "next": "more"
+    },
+    "order_not_found": {
+      "type": "handoff",
+      "text": "I couldn't find that order. Someone from our team will check it with you.",
+      "category": "no_info",
+      "reason": "order {{vars.order}} was not found",
+      "labels": ["order-issue"]
+    },
+    "more": {
+      "type": "menu",
+      "text": "Anything else?",
+      "options": [
+        { "label": "Back to the menu", "next": "welcome" },
+        { "label": "No, thanks", "next": "bye" }
+      ],
+      "fallback": "agent"
+    },
+    "ai": {
+      "type": "agent",
+      "text": "Sure, ask me anything about our products, shipping or returns.",
+      "instructions": "The customer chose to ask a question from the main menu. If they want to go back, tell them to type \"menu\"."
+    },
+    "sales": {
+      "type": "ask",
+      "text": "Great! What would you like to buy, and how many?",
+      "var": "request",
+      "next": "sales_handoff"
+    },
+    "sales_handoff": {
+      "type": "handoff",
+      "text": "Thanks! A sales advisor will send you a quote here shortly.",
+      "category": "other",
+      "reason": "sales lead",
+      "note": "Sales lead from {{contact.name}}: {{vars.request}}",
+      "labels": ["lead"],
+      "priority": "high"
+    },
+    "human": {
+      "type": "handoff",
+      "category": "asked_for_human",
+      "reason": "the customer asked for a person from the menu"
+    },
+    "bye": {
+      "type": "end",
+      "text": "Thanks for writing to us. Have a great day!"
+    }
+  }
+}

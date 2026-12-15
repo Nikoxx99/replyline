@@ -26,6 +26,9 @@ export const lockPool = new pg.Pool({
   allowExitOnIdle: true,
 });
 
+// A connection dropped by Postgres (restart, failover) must not take the process down.
+for (const p of [pool, lockPool]) p.on("error", (e) => console.error("[db] idle connection error:", e.message));
+
 export async function closeDb() {
   await Promise.all([pool.end(), lockPool.end()]);
 }
@@ -48,6 +51,18 @@ function resolveMigrationsDir(): string {
 const migrationsDir = resolveMigrationsDir();
 
 export async function migrate(): Promise<string[]> {
+  // One migrator at a time: several replicas (or test processes) may start together.
+  const lock = await pool.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock(hashtextextended('replyline:migrate', 0))");
+    return await migrateLocked();
+  } finally {
+    await lock.query("SELECT pg_advisory_unlock(hashtextextended('replyline:migrate', 0))").catch(() => {});
+    lock.release();
+  }
+}
+
+async function migrateLocked(): Promise<string[]> {
   await query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
   const done = new Set((await query<{ name: string }>("SELECT name FROM schema_migrations")).rows.map((r) => r.name));
   const applied: string[] = [];
