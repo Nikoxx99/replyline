@@ -36,7 +36,7 @@ const program = new Command();
 program
   .name("replyline")
   .description("AI agents and menu chatbots for any messaging channel, with Chatwoot built in.")
-  .version("0.3.0")
+  .version("0.4.0")
   .option("-t, --tenant <slug>", "tenant to work on (or REPLYLINE_TENANT)");
 
 const tenant = () => resolveTenant(program.opts().tenant);
