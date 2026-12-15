@@ -2,7 +2,7 @@ name: Pages
 
 on:
   push:
-    branches: [main, feat/publish-seo]
+    branches: [main]
     paths:
       - site/**
       - assets/brand/**
@@ -38,17 +38,3 @@ jobs:
           path: site
       - uses: actions/deploy-pages@v5
         id: deployment
-      - name: Capture preview for the initial review
-        if: github.ref_name == 'feat/publish-seo'
-        run: |
-          url="${{ steps.deployment.outputs.page_url }}?review=$GITHUB_SHA"
-          curl -fsSL "$url" | grep -q '<title>Replyline'
-          for size in 1920,1080 390,844; do
-            google-chrome --headless --disable-gpu --no-sandbox --hide-scrollbars --window-size="$size" \
-              --virtual-time-budget=5000 --screenshot="$RUNNER_TEMP/${size/,/x}.png" "$url"
-          done
-      - uses: actions/upload-artifact@v7
-        if: github.ref_name == 'feat/publish-seo'
-        with:
-          name: replyline-pages
-          path: ${{ runner.temp }}/*.png
