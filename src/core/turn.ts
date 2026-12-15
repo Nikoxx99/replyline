@@ -13,6 +13,7 @@ import {
   type Flow, type FlowContext, type FlowEffect, type FlowOutput, type Session,
 } from "./flows.js";
 import type { Tenant } from "./tenants.js";
+import { BudgetExceededError, withTenant } from "./budget.js";
 import type { TurnContext } from "./jobs.js";
 import type { SelectItem, Priority } from "../channels/chatwoot.js";
 
@@ -141,7 +142,7 @@ export async function processTurn(
   tenant: Tenant, conversationId: number, ctx: TurnContext, channel: Channel, opts: TurnOptions = {},
 ): Promise<TurnResult> {
   ctx = { ...ctx };
-  return withConversationTurn(tenant.id, conversationId, async ({ burst, history }) => {
+  return withTenant(tenant, () => withConversationTurn(tenant.id, conversationId, async ({ burst, history }) => {
     if (burst.length === 0) return { action: "grouped" } as const;
     const question = burst.map((b) => b.content).join("\n");
     const lastMessage = burst.at(-1)!.content;
@@ -179,7 +180,11 @@ export async function processTurn(
       const step = await stepFlow(flow, session, lastMessage, flowContext(conversationId, ctx), {
         buttons: ctx.buttons ?? channelHasButtons(ctx.channel),
         runTool: async (name, args) => runTool(await getTool(tenant.id, name), args, toolContext(conversationId, ctx)),
-        classify: (reply, options) => classifyOption(reply, options),
+        // Out of budget, a free-text reply is treated as no match: the menu asks again.
+        classify: (reply, options) => classifyOption(reply, options).catch((e) => {
+          if (e instanceof BudgetExceededError) return null;
+          throw e;
+        }),
       });
       if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
       const detail = { ...base, flow: flow.id, nodes: step.trace };
@@ -217,7 +222,24 @@ export async function processTurn(
     }
 
     // ---- AI agent ----
-    const reply = await answer(tenant, history, agentQuestion, { instructions: agentInstructions, tool: toolContext(conversationId, ctx) });
+    let reply: Awaited<ReturnType<typeof answer>>;
+    try {
+      reply = await answer(tenant, history, agentQuestion, { instructions: agentInstructions, tool: toolContext(conversationId, ctx) });
+    } catch (e) {
+      if (!(e instanceof BudgetExceededError)) throw e;
+      // The month's AI budget is used up: people answer, menus keep working, nothing else is spent.
+      if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
+      const reason = `monthly AI budget used up (${e.reason})`;
+      await handOff(tenant, channel, conversationId, ctx, {
+        text: tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE,
+        note: `Replyline: the AI agent is paused because the ${reason}. Menu flows keep answering. Raise it with: replyline budget ${tenant.slug} --monthly-usd <amount>`,
+      });
+      sent.push(tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE);
+      if (session) await saveSession(tenant.id, conversationId, null);
+      await finish();
+      await logEvent(tenant.id, conversationId, "handoff", { ...base, category: "budget", reason });
+      return { action: "handoff", reason, category: "budget", messages: burst.length } as const;
+    }
     if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
     const agentBase = {
       ...base, ...(flow ? { flow: flow.id } : {}),
@@ -238,11 +260,12 @@ export async function processTurn(
     await finish();
     await logEvent(tenant.id, conversationId, "answered", agentBase);
     return { action: "answered", messages: burst.length } as const;
-  });
+  }));
 }
 
 /** Turns stored attachments into text (voice notes, images) before the turn reads the burst. */
-export async function resolveMedia(tenantId: string, conversationId: number) {
+export async function resolveMedia(tenantId: string, conversationId: number, tenant?: Tenant): Promise<void> {
+  if (tenant) return withTenant(tenant, () => resolveMedia(tenantId, conversationId));
   for (const m of await pendingMedia(tenantId, conversationId)) {
     const { text, notes } = await messageText({ content: m.content, attachments: m.attachments });
     await setMessageText(tenantId, m.id, text);

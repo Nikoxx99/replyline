@@ -4,6 +4,8 @@ import { complete } from "./llm.js";
 import { query } from "./db.js";
 import { addDocument } from "./knowledge.js";
 import { getTranscript, logEvent } from "./conversations.js";
+import { BudgetExceededError, withTenant } from "./budget.js";
+import type { Tenant } from "./tenants.js";
 
 export type LearnedFaq = {
   id: string; conversation_id: number | null; question: string; answer: string;
@@ -26,6 +28,16 @@ export function redact(text: string): string {
   return text
     .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
     .replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]");
+}
+
+/** Learning on resolve, metered against the tenant. Null when its AI budget is used up (learning just skips). */
+export async function learnOnce(tenant: Tenant, conversationId: number): Promise<LearnedFaq[] | null> {
+  try {
+    return await withTenant(tenant, () => learnFromConversation(tenant.id, conversationId));
+  } catch (e) {
+    if (e instanceof BudgetExceededError) return null;
+    throw e;
+  }
 }
 
 export async function learnFromConversation(tenantId: string, conversationId: number): Promise<LearnedFaq[]> {

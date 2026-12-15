@@ -100,9 +100,10 @@ export function createFakeModel(): LanguageModelV4 {
       return {
         content,
         finishReason: { unified: isTool ? "tool-calls" : "stop", raw: undefined },
+        // Rough counts (4 characters per token) so budgets can be tested without keys.
         usage: {
-          inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
-          outputTokens: { total: 0, text: 0, reasoning: 0 },
+          inputTokens: { total: approxTokens(options.prompt), noCache: approxTokens(options.prompt), cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: approxTokens(content), text: approxTokens(content), reasoning: 0 },
         },
         warnings: [],
       };
@@ -112,3 +113,5 @@ export function createFakeModel(): LanguageModelV4 {
     },
   };
 }
+
+const approxTokens = (x: unknown) => Math.ceil(JSON.stringify(x ?? "").length / 4);

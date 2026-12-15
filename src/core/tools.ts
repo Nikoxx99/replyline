@@ -69,7 +69,7 @@ export function parseHeader(spec: string): [string, string] {
   return [spec.slice(0, i).trim(), spec.slice(i + 1).trim()];
 }
 
-function validate(input: ToolInput) {
+export function validate(input: ToolInput) {
   if (!NAME_RE.test(input.name)) throw new Error("Tool names use lowercase letters, numbers and _ (e.g. get_order).");
   if (!input.description?.trim()) throw new Error("Describe what the tool is for: the agent decides when to use it from this description.");
   let url: URL;

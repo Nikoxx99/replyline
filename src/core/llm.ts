@@ -3,6 +3,7 @@
 import type { ModelMessage, ToolSet } from "ai";
 import { createHash } from "node:crypto";
 import { config } from "./config.js";
+import { assertBudget, recordUsage } from "./budget.js";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -38,10 +39,12 @@ export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${con
 
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[]): Promise<string> {
+  await assertBudget();
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel()]);
-  const { text } = await generateText({
+  const { text, totalUsage } = await generateText({
     model, system, messages, maxOutputTokens: config.maxOutputTokens, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
   });
+  await recordUsage("chat", { input: totalUsage.inputTokens, output: totalUsage.outputTokens });
   return text.trim();
 }
 
@@ -50,6 +53,7 @@ export type ToolTrace = { name: string; input: unknown; output: unknown };
 /** Generates the agent's reply, letting it use tools for a few steps. */
 export async function respond(system: string, messages: ModelMessage[], tools: ToolSet = {}) {
   const hasTools = Object.keys(tools).length > 0;
+  await assertBudget();
   const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel()]);
   const result = await generateText({
     model, system, messages,
@@ -58,6 +62,7 @@ export async function respond(system: string, messages: ModelMessage[], tools: T
     abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
     ...(hasTools ? { tools, stopWhen: isStepCount(config.maxToolSteps) } : {}),
   });
+  await recordUsage("chat", { input: result.totalUsage.inputTokens, output: result.totalUsage.outputTokens });
   const trace: ToolTrace[] = [];
   for (const step of result.steps) {
     for (const r of step.toolResults as any[]) trace.push({ name: r.toolName, input: r.input, output: r.output });
@@ -67,10 +72,15 @@ export async function respond(system: string, messages: ModelMessage[], tools: T
 
 export async function embed(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
-  if (config.embeddingProvider === "fake") return texts.map((t) => fakeEmbedding(t, config.embeddingDim));
+  await assertBudget();
+  if (config.embeddingProvider === "fake") {
+    await recordUsage("embedding", { input: texts.reduce((n, t) => n + Math.ceil(t.length / 4), 0) });
+    return texts.map((t) => fakeEmbedding(t, config.embeddingDim));
+  }
   if (config.embeddingProvider !== "openai") throw new Error(`Unknown EMBEDDING_PROVIDER: ${config.embeddingProvider}`);
   const [{ embedMany }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
-  const { embeddings } = await embedMany({ model: openai.embedding(config.embeddingModel), values: texts });
+  const { embeddings, usage } = await embedMany({ model: openai.embedding(config.embeddingModel), values: texts });
+  await recordUsage("embedding", { input: usage?.tokens });
   for (const e of embeddings) {
     if (e.length !== config.embeddingDim) {
       throw new Error(`The model returned ${e.length}-dimension vectors but EMBEDDING_DIM is ${config.embeddingDim}.`);

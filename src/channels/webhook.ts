@@ -6,7 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getTenant, getTenantById, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { saveMessage, logEvent, markHandled, messageExists } from "../core/conversations.js";
-import { learnFromConversation } from "../core/learning.js";
+import { learnOnce } from "../core/learning.js";
 import { saveSession } from "../core/flows.js";
 import { cancelTurn, claimTurn, failTurn, finishTurn, scheduleTurn, type TurnContext, type TurnJob } from "../core/jobs.js";
 import { giveUp, processTurn, resolveMedia, type Channel, type TurnResult } from "../core/turn.js";
@@ -145,7 +145,7 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
     if (id === null) return done({ action: "ignored", why: "duplicate message" });
     if (!botActive) {
       // Not the bot's turn; attachments still become text for the history and for learning.
-      if (attachments.length) void resolveMedia(tenant.id, conversationId).catch(() => {});
+      if (attachments.length) void resolveMedia(tenant.id, conversationId, tenant).catch(() => {});
       return done({ action: "stored", why: allowed.ok ? "a human is handling it" : allowed.why });
     }
     const version = await scheduleTurn(tenant.id, conversationId, burstSecondsFor(tenant), context);
@@ -170,8 +170,8 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
       if (rowCount) return done({ action: "ignored", why: "already resolved" });
       await logEvent(tenant.id, conversationId, "resolved");
       if (!config.learnOnResolve) return done({ action: "resolved", why: "learning is off" });
-      const faqs = await learnFromConversation(tenant.id, conversationId);
-      return done({ action: "learned", faqs: faqs.length });
+      const faqs = await learnOnce(tenant, conversationId);
+      return faqs === null ? done({ action: "resolved", why: "the AI budget is used up" }) : done({ action: "learned", faqs: faqs.length });
     }
   }
 
@@ -182,7 +182,7 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
 export async function runChatwootTurn(tenant: Tenant, job: TurnJob, client?: Channel): Promise<TurnResult | { action: "failed"; retry: boolean; error: string }> {
   const channel = client ?? new ChatwootClient(tenant);
   try {
-    await resolveMedia(tenant.id, job.conversation_id);
+    await resolveMedia(tenant.id, job.conversation_id, tenant);
     const result = await processTurn(tenant, job.conversation_id, job.context, channel, {
       stillOurs: async () => {
         const { rowCount } = await query("SELECT 1 FROM turn_jobs WHERE tenant_id=$1 AND conversation_id=$2", [tenant.id, job.conversation_id]);
