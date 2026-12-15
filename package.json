@@ -53,6 +53,7 @@
     "dist",
     "migrations",
     "flow.schema.json",
+    "replyline.schema.json",
     "README.md",
     "LICENSE"
   ],
