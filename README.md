@@ -199,6 +199,10 @@ Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is
 
 `EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-5-mini` and the Claude models do); otherwise set `IMAGES=false`.
 
+## Performance
+
+Replyline ships as a self-contained code-split bundle (0 runtime npm dependencies, 4.18 MiB runtime payload) inside a 54.5 MiB compressed Alpine + Node 26 Docker image, boots in ~93 ms to `/health`, and idles around ~58–74 MiB RSS — 84–96% smaller than typical self-hosted bot/workflow platforms. See [docs/performance.md](docs/performance.md) for full benchmarks and reproduction steps (`pnpm bench`).
+
 ## Tests
 
 ```bash
