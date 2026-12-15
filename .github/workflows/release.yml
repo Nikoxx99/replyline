@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [feat/publish-seo]
   workflow_dispatch:
     inputs:
       dry-run:
