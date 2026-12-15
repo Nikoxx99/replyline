@@ -1,18 +1,25 @@
-FROM node:26-slim AS build
+FROM node:26-alpine AS build
 WORKDIR /app
-RUN corepack enable
+RUN npm install -g --no-audit --no-fund pnpm@12.16.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 RUN pnpm install --frozen-lockfile
 COPY src ./src
-RUN pnpm build && pnpm prune --prod
+COPY scripts/build.mjs ./scripts/build.mjs
+RUN pnpm build
 
-FROM node:26-slim
+FROM alpine:3.25
+RUN apk add --no-cache libstdc++ libgcc libatomic ca-certificates \
+  && addgroup -g 1000 -S replyline \
+  && adduser -u 1000 -S replyline -G replyline
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY migrations ./migrations
-COPY package.json ./
+COPY --from=build --chown=replyline:replyline /app/dist ./dist
+COPY --chown=replyline:replyline migrations ./migrations
+COPY --chown=replyline:replyline package.json ./
+RUN ln -s /app/dist/cli/index.js /usr/local/bin/replyline
+USER replyline
 EXPOSE 3000
-ENTRYPOINT []
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "dist/cli/index.js", "serve"]

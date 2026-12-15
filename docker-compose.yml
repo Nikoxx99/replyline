@@ -1,6 +1,7 @@
 services:
   db:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: replyline
       POSTGRES_PASSWORD: replyline
@@ -9,16 +10,23 @@ services:
       - "5432:5432"
     volumes:
       - replyline-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replyline -d replyline"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   app:
     build: .
+    restart: unless-stopped
     env_file: .env
     environment:
       DATABASE_URL: postgres://replyline:replyline@db:5432/replyline
     ports:
       - "3000:3000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     command: ["sh", "-c", "node dist/cli/index.js db migrate && node dist/cli/index.js serve"]
 
 volumes:
