@@ -1,0 +1,19 @@
+[
+  {
+    "nombre": "consultar_pedido",
+    "descripcion": "Consulta el estado y el número de guía de un pedido. Úsala cuando el cliente pregunte por su pedido y dé el número.",
+    "metodo": "GET",
+    "url": "https://api.tienda-ejemplo.com/pedidos/{numero}",
+    "encabezados": { "Authorization": "Bearer CAMBIA-ESTE-TOKEN" },
+    "parametros": ["numero:string:Número del pedido, p. ej. 4521"]
+  },
+  {
+    "nombre": "consultar_inventario",
+    "descripcion": "Dice si hay existencias de un producto y en qué tallas o colores. Úsala cuando pregunten si hay un producto disponible.",
+    "url": "https://api.tienda-ejemplo.com/inventario",
+    "parametros": [
+      { "nombre": "producto", "tipo": "string", "descripcion": "Nombre o referencia del producto" },
+      { "nombre": "talla", "tipo": "string", "descripcion": "Talla, si el cliente la dijo", "requerido": false }
+    ]
+  }
+]

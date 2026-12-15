@@ -30,4 +30,17 @@ export const config = {
   topK: Number(env("RAG_TOP_K", "5")),
   historyMessages: Number(env("HISTORY_MESSAGES", "12")),
   learnOnResolve: env("LEARN_ON_RESOLVE", "true") === "true",
+  /** Segundos que se espera a que el cliente termine de escribir antes de responder. 0 = responde a cada mensaje. */
+  burstSeconds: Number(env("BURST_SECONDS", "4")),
+  /** Notas de voz: openai | fake | off */
+  transcriptionProvider: env("TRANSCRIPTION_PROVIDER", "openai")!,
+  transcriptionModel: env("TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")!,
+  /** Describir las imágenes que envía el cliente con el mismo modelo que responde (debe aceptar imágenes). */
+  images: env("IMAGES", "true") === "true",
+  mediaMaxMb: Number(env("MEDIA_MAX_MB", "20")),
+  /** Herramientas del agente: tiempo máximo por llamada y pasos máximos por respuesta. */
+  toolTimeoutMs: Number(env("TOOL_TIMEOUT_MS", "8000")),
+  maxToolSteps: Number(env("MAX_TOOL_STEPS", "4")),
+  /** URL pública del servidor, para los enlaces del panel y del webhook. */
+  publicUrl: env("PUBLIC_URL"),
 };

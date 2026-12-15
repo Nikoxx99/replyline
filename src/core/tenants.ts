@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { query } from "./db.js";
 import { config } from "./config.js";
 
@@ -11,6 +12,7 @@ export type Tenant = {
   webhook_secret: string;
   system_prompt: string | null;
   settings: Record<string, unknown>;
+  panel_token_hash: string | null;
 };
 
 export async function getTenant(slug: string): Promise<Tenant> {
@@ -50,4 +52,33 @@ export async function updateTenant(slug: string, patch: Partial<{
 
 export async function listTenants(): Promise<Tenant[]> {
   return (await query<Tenant>("SELECT * FROM tenants ORDER BY created_at")).rows;
+}
+
+/** Cambia ajustes sueltos de la empresa (p. ej. burst_seconds, handoff_message). null borra el ajuste. */
+export async function updateSettings(slug: string, patch: Record<string, unknown>): Promise<Tenant> {
+  const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null));
+  const drop = Object.entries(patch).filter(([, v]) => v === null).map(([k]) => k);
+  const { rows } = await query<Tenant>(
+    "UPDATE tenants SET settings = (settings || $2::jsonb) - $3::text[] WHERE slug=$1 RETURNING *",
+    [slug, JSON.stringify(set), drop],
+  );
+  if (!rows[0]) throw new Error(`No existe la empresa "${slug}".`);
+  return rows[0];
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** Genera un token nuevo para el panel web (el anterior deja de servir) y devuelve el token en claro una sola vez. */
+export async function rotatePanelToken(slug: string): Promise<string> {
+  const token = randomBytes(24).toString("base64url");
+  const { rowCount } = await query("UPDATE tenants SET panel_token_hash=$2 WHERE slug=$1", [slug, sha256(token)]);
+  if (!rowCount) throw new Error(`No existe la empresa "${slug}".`);
+  return token;
+}
+
+export function checkPanelToken(tenant: Tenant, token: string | undefined): boolean {
+  if (!token || !tenant.panel_token_hash) return false;
+  const a = Buffer.from(sha256(token));
+  const b = Buffer.from(tenant.panel_token_hash);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

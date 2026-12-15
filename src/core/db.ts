@@ -5,6 +5,15 @@ import { dirname, join } from "node:path";
 import { config } from "./config.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl });
+/**
+ * Conexiones aparte para los bloqueos por conversación: el turno que tiene el bloqueo sigue usando `pool`,
+ * así muchas conversaciones a la vez no se quedan esperando una conexión que nunca se libera.
+ */
+export const lockPool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+
+export async function closeDb() {
+  await Promise.all([pool.end(), lockPool.end()]);
+}
 
 export async function query<T extends pg.QueryResultRow = any>(text: string, params: unknown[] = []) {
   return pool.query<T>(text, params);
