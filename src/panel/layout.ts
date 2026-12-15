@@ -90,6 +90,7 @@ export function page(opts: { title: string; tenantName: string; slug: string; ta
     html`<a href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F6FEB'/%3E%3Cpath transform='translate(6 5) scale(1)' fill='%23FFFFFF' fill-rule='evenodd' d='M0 0H13a7.5 7.5 0 0 1 1.85 14.77L21 22h-7l-5.5-7H5v5H3l-3 2.75ZM2 7.5l6 5V10h5a2.5 2.5 0 0 0 0-5H8V2.5Z'/%3E%3C/svg%3E">
 <meta name="referrer" content="no-referrer"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
 <body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>
 <nav>${link("faqs", "FAQs", "inbox")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>

@@ -1,0 +1,39 @@
+name: Bug report
+description: Show how to reproduce a problem in Replyline.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Report security issues privately](https://github.com/Nikoxx99/replyline/security/advisories/new).
+        Replace customer data, credentials and private URLs with examples.
+  - type: input
+    id: version
+    attributes:
+      label: Replyline version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the command, panel action or example conversation that triggers the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any relevant error messages with sensitive details removed.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Environment
+      description: Include relevant versions of Node.js, PostgreSQL, pgvector and Chatwoot, the channel and the model provider.

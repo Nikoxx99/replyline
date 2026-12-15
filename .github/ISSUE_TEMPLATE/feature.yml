@@ -1,0 +1,21 @@
+name: Feature request
+description: Describe a task you would like Replyline to handle.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Current workflow
+      description: Describe who is trying to do what and where they get stuck. Use fictional data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior
+      description: Give an example of how the conversation, command or panel action should work.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workarounds you have tried
