@@ -18,6 +18,7 @@ import {
 import { listFaqs, approveFaq, rejectFaq, learnFromConversation } from "../core/learning.js";
 import { saveMessage } from "../core/conversations.js";
 import { answer } from "../core/agent.js";
+import { withTenant } from "../core/budget.js";
 import { loadFile, parseMarkdown, crawl, fetchPage, SUPPORTED_EXTENSIONS } from "../core/ingest.js";
 import {
   addTool, listTools, getTool, deleteTool, setToolActive, runTool, parseParam, parseHeader, parseBinding, maskHeaders, TOOL_SOURCES,
@@ -30,6 +31,7 @@ import { countPlaintext, reencryptAll } from "../core/secret-store.js";
 import { createApp, runQueuedTurn } from "../channels/webhook.js";
 import { startTurnWorker } from "../core/jobs.js";
 import { registerFlowCommands } from "./flows.js";
+import { registerConfigCommands } from "./config.js";
 import { ChatwootClient } from "../channels/chatwoot.js";
 
 const program = new Command();
@@ -523,7 +525,7 @@ faq.command("learn <conversation>").description("proposes FAQs from a stored con
         await saveMessage(t.id, { conversationId: id, chatwootMessageId: m.id, role, content: m.content, handled: true });
       }
     }
-    const faqs = await learnFromConversation(t.id, id);
+    const faqs = await withTenant(t, () => learnFromConversation(t.id, id));
     console.log(faqs.length ? `${plural(faqs.length, "FAQ")} proposed. Review them with: replyline faq pending` : "No reusable FAQ came out of it.");
   }));
 
@@ -642,6 +644,7 @@ program.command("ask <text...>").description("asks the agent from the terminal")
     });
   }));
 registerFlowCommands(program, { tenant, run, print, baseUrl, confirm });
+registerConfigCommands(program, { tenant, run, print, baseUrl, confirm });
 
 program.command("serve").description("starts the server: Chatwoot webhooks, the HTTP API channel, the web panel and the turn worker")
   .option("-p, --port <port>", "port", Number, config.port)

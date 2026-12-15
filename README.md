@@ -234,6 +234,36 @@ The response carries `replies` (with `options` for menus), `status` (`bot`, `hum
 - **Retries, then a person.** A failed turn (model, tool or Chatwoot error) is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why.
 - **Scales out.** Run as many instances as you need against the same Postgres: bursts, turns and migrations coordinate through it.
 
+## AI budgets
+
+Each tenant can have a monthly cap on what its AI spends. Every model call made for a tenant (answers, menu classification, image descriptions, learning, search embeddings) records its tokens and cost per day, whether or not there is a cap.
+
+```bash
+replyline budget my-shop --monthly-usd 50 --input-price 0.25 --output-price 2   # USD per million tokens
+replyline budget my-shop --monthly-tokens 20000000                              # or a cap in tokens
+replyline usage -t my-shop                                                     # tokens and cost per day
+```
+
+- At `--warn-at` (80% by default) Replyline logs a `budget` warning event; at 100% it logs `exceeded`.
+- Once the month is used up, the AI agent stops calling the model: it hands each conversation to a person, with a private note saying why. Menu flows need no model, so they keep answering. Free-text replies to a menu are asked again instead of being classified.
+- It starts again on the 1st (UTC), or as soon as you raise the cap. `--off` removes it; tenants without a budget work exactly as before.
+- Prices default to `LLM_PRICE_INPUT`, `LLM_PRICE_OUTPUT` and `EMBEDDING_PRICE`; set them per tenant when tenants use different deals. Voice-note transcription is billed per minute by the provider and is not metered.
+
+## Config as code
+
+A tenant's whole setup is one JSON file: instructions, settings (handoff routing, entry flow, budget...), tools, flows, evals and, with `--knowledge`, its documents. Keep it in git, review changes in PRs, and apply it to staging and then production, or use one tenant as the template for the next.
+
+```bash
+replyline -t my-shop config export replyline.json --knowledge
+replyline -t my-shop config apply replyline.json --dry-run      # shows the plan: + create, ~ update, - delete
+replyline -t my-shop-prod config apply replyline.json           # the same setup on another tenant (created if missing)
+replyline config schema -o replyline.schema.json                # JSON Schema for editors and AI assistants
+```
+
+- **No secrets in the file.** Tool header values are exported as `${env:REPLYLINE_<TOOL>_<HEADER>}`. When applying, the variable is read; if it is not set and the tool already has a value, the stored one is kept. Chatwoot tokens, signing secrets, webhook secrets, API keys and panel links never leave the database.
+- **Everything is checked first.** Schema, tool URLs and parameters, every flow (as in `flow validate`), the entry flow and missing variables: if anything is wrong, nothing is written.
+- **Nothing is deleted unless you ask.** Items missing from the file stay, unless you pass `--prune` (which asks before deleting, or takes `--yes`). Applying is idempotent: running it again after an interruption finishes the job, and a second run reports "Nothing to do".
+
 ## What it does with each message
 
 - **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message.
@@ -357,6 +387,11 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `eval history` | Results of the latest runs |
 | `metrics [--days 30]` | Resolution without a human, handoff reasons and unanswered questions |
 | `ask <text>` | Asks the agent from the terminal, with its sources and tools |
+| `config export [file] [--knowledge]` | Writes the tenant's whole setup as JSON, without secrets |
+| `config apply <file> [--dry-run] [--prune] [--yes]` | Makes a tenant match the file, showing the plan first (`-t` applies it to another tenant) |
+| `config schema [-o file]` | JSON Schema of the config file |
+| `budget [slug] [--monthly-usd] [--monthly-tokens] [--warn-at] [--input-price] [--output-price] [--off]` | Monthly AI spending cap and this month's usage |
+| `usage [--days 31]` | AI tokens and cost per day |
 | `serve [-p port]` | Starts the server: Chatwoot webhooks, the HTTP API, the web panel and the turn worker |
 
 A typical routine: export → edit the `.md` files in git → import again (it updates the same documents); once a day, review pending FAQs and unanswered questions in the panel; and before every big change, `eval run`.
@@ -382,7 +417,7 @@ Replyline ships as a self-contained code-split bundle (0 runtime npm dependencie
 DATABASE_URL=postgres://replyline:replyline@localhost:5432/replyline_test pnpm test
 ```
 
-Runs everything with fake models, a real Postgres and a fake server that plays Chatwoot, the business API and a website: loading Markdown, Word, PDF and web pages without duplicates; per-tenant search language; answers, handoffs and repeated webhooks; tools; bursts; voice notes and images; learning a FAQ and approving it in the panel; evals and metrics; encryption (encrypted columns, plain-text migration, key rotation, wrong keys); menu flows (matching, validation, buttons, fallbacks, loops); durable turns (crash recovery, retries, giving up to a person); human takeover, signed webhooks, routing filters and the loop guard; the HTTP API channel; safe tools; and `chatwoot connect`. GitHub CI runs the same on every PR.
+Runs everything with fake models, a real Postgres and a fake server that plays Chatwoot, the business API and a website: loading Markdown, Word, PDF and web pages without duplicates; per-tenant search language; answers, handoffs and repeated webhooks; tools; bursts; voice notes and images; learning a FAQ and approving it in the panel; evals and metrics; encryption (encrypted columns, plain-text migration, key rotation, wrong keys); menu flows (matching, validation, buttons, fallbacks, loops); AI budgets (metering, warnings, the handoff once used up); config export and apply (no secrets, plans, prune, validation, the CLI); durable turns (crash recovery, retries, giving up to a person); human takeover, signed webhooks, routing filters and the loop guard; the HTTP API channel; safe tools; and `chatwoot connect`. GitHub CI runs the same on every PR.
 
 ## Roadmap
 
@@ -392,6 +427,8 @@ Done in v0.4:
 - [x] Menu flows with buttons, validation, tools, Chatwoot actions and AI or human handoffs.
 - [x] Durable turns: no message lost to a crash or a deploy, retries, and a person as the last resort.
 - [x] `chatwoot connect`, signed webhooks, human takeover, handoff routing, inbox and label filters, loop guard.
+- [x] Monthly AI budgets per tenant, with usage per day.
+- [x] Config as code: `config export` / `config apply` with a plan, no secrets in the file, and `--prune`.
 - [x] Server-bound tool parameters and safer tool calls.
 
 Done in v0.3:

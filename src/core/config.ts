@@ -44,6 +44,10 @@ export const config = {
   /** A model call that takes longer is aborted (the turn retries); and a cap on each answer's length and cost. */
   llmTimeoutMs: Number(env("LLM_TIMEOUT_MS", "45000")),
   maxOutputTokens: Number(env("MAX_OUTPUT_TOKENS", "1024")),
+  /** USD per million tokens, to turn usage into money for budgets (a tenant's budget can override them). */
+  llmPriceInput: Number(env("LLM_PRICE_INPUT", "0")),
+  llmPriceOutput: Number(env("LLM_PRICE_OUTPUT", "0")),
+  embeddingPrice: Number(env("EMBEDDING_PRICE", "0")),
   /** Public URL of the server, used for panel and webhook links. */
   publicUrl: env("PUBLIC_URL"),
   /** Durable turns: how long a worker owns a turn, how often idle workers look for turns, and how many run at once. */

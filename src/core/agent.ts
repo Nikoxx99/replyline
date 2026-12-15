@@ -3,6 +3,7 @@ import { complete, respond, type ChatMessage, type ToolTrace } from "./llm.js";
 import { search, type SearchHit } from "./knowledge.js";
 import { listTools, toToolSet, type ToolContext } from "./tools.js";
 import type { Tenant } from "./tenants.js";
+import { withTenant } from "./budget.js";
 
 export const HANDOFF_CATEGORIES = ["no_info", "asked_for_human", "complaint", "payment", "upset", "other"] as const;
 export type HandoffCategory = (typeof HANDOFF_CATEGORIES)[number];
@@ -70,7 +71,11 @@ export type AnswerOptions = {
   tool?: ToolContext;
 };
 
-export async function answer(tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> {
+export function answer(tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> {
+  return withTenant(tenant, () => answerFor(tenant, history, question, opts));
+}
+
+async function answerFor(tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions): Promise<AgentReply> {
   // Search with the question plus a bit of history, so "and how much is it?" makes sense.
   const lastUser = history.filter((m) => m.role === "user").slice(-2).map((m) => m.content).join(" ");
   const [hits, tools] = await Promise.all([search(tenant.id, `${lastUser} ${question}`.trim()), listTools(tenant.id, true)]);

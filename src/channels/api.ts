@@ -10,7 +10,7 @@ import { z } from "zod";
 import { getTenant, checkApiKey, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { query } from "../core/db.js";
 import { logEvent, markHandled } from "../core/conversations.js";
-import { learnFromConversation } from "../core/learning.js";
+import { learnOnce } from "../core/learning.js";
 import { saveSession } from "../core/flows.js";
 import { processTurn, resolveMedia, type Channel } from "../core/turn.js";
 import { config } from "../core/config.js";
@@ -144,7 +144,7 @@ export async function handleApiMessage(tenant: Tenant, input: z.input<typeof Mes
   if (!botActive) return { ...base, result: "stored" };
 
   const channel = new CollectingChannel();
-  await resolveMedia(tenant.id, id);
+  await resolveMedia(tenant.id, id, tenant);
   const result = await processTurn(tenant, id, {
     channel: API_CHANNEL,
     buttons: req.buttons,
@@ -172,7 +172,7 @@ export async function setApiConversationStatus(tenant: Tenant, externalId: strin
   if (status === "resolved") {
     await saveSession(tenant.id, conv.conversation_id, null);
     await logEvent(tenant.id, conv.conversation_id, "resolved");
-    if (config.learnOnResolve) faqs = (await learnFromConversation(tenant.id, conv.conversation_id)).length;
+    if (config.learnOnResolve) faqs = (await learnOnce(tenant, conv.conversation_id))?.length ?? 0;
   }
   return { conversation_id: externalId, status, faqs };
 }
