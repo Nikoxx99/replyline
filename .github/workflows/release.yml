@@ -117,7 +117,7 @@ jobs:
           if [[ "$DRY_RUN" == true ]]; then
             pnpm publish --dry-run --access public --no-git-checks
           else
-            echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/npmrc"
+            echo "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}" > "$RUNNER_TEMP/npmrc"
             pnpm publish --provenance --access public --no-git-checks --npmrc-auth-file "$RUNNER_TEMP/npmrc"
           fi
       - name: Publish the scoped copy to GitHub Packages
@@ -136,7 +136,7 @@ jobs:
           if [[ "$DRY_RUN" == true ]]; then
             pnpm publish --dry-run "${args[@]}"
           else
-            echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/github-npmrc"
+            echo "//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" > "$RUNNER_TEMP/github-npmrc"
             pnpm publish "${args[@]}" --npmrc-auth-file "$RUNNER_TEMP/github-npmrc"
           fi
       - name: Create the GitHub release
