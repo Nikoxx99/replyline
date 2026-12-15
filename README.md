@@ -1,4 +1,9 @@
-# Replyline
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo-light.svg" width="268" alt="Replyline">
+  </picture>
+</h1>
 
 Open-source AI agent that answers your customers on WhatsApp, Instagram, Messenger and every other channel you run through [Chatwoot](https://www.chatwoot.com/). It comes with:
 
