@@ -1,11 +1,45 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
-    <img src="assets/brand/logo-light.svg" width="268" alt="Replyline">
-  </picture>
-</h1>
+# <img src="https://raw.githubusercontent.com/Nikoxx99/replyline/main/assets/brand/icon.svg" width="36" alt=""> Replyline — AI agents and menu chatbots
 
-Open-source engine for AI agents and menu chatbots that answer your customers on any messaging channel, and hand the rest to your people. Chatwoot is built in from day one, so WhatsApp, Instagram, Messenger, Telegram, email and the web widget work out of the box; any other app plugs in through a small HTTP API.
+Build a WhatsApp chatbot through Chatwoot, run a Chatwoot bot across inboxes, or connect an AI customer support agent and a menu bot to your own app over HTTP.
+
+[![npm](https://img.shields.io/npm/v/replyline.svg)](https://www.npmjs.com/package/replyline)
+[![Docker](https://img.shields.io/badge/Docker-GHCR-1F6FEB?logo=docker&logoColor=white)](https://github.com/Nikoxx99/replyline/pkgs/container/replyline)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-10192D.svg)](https://github.com/Nikoxx99/replyline/blob/main/LICENSE)
+[![CI](https://github.com/Nikoxx99/replyline/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikoxx99/replyline/actions/workflows/ci.yml)
+
+## Try a menu in 60 seconds
+
+With Node 26+ and pnpm, download the [support flow](https://github.com/Nikoxx99/replyline/blob/main/examples/flows/support.json) and act as a customer asking for a quote. The demo runs locally without a database, AI key or messaging account.
+
+```bash
+curl -fsSLo support.json https://raw.githubusercontent.com/Nikoxx99/replyline/main/examples/flows/support.json
+pnpm dlx replyline flow validate support.json --offline
+pnpm dlx replyline flow test support.json --say hi --say 3 --say "12 blue mugs"
+```
+
+The bot asks what you need, then hands the request to sales with the private note `Sales lead from Alex: 12 blue mugs`. For an interactive session, run `pnpm dlx replyline flow test support.json`.
+
+## Install
+
+```bash
+pnpm add -g replyline
+replyline --help
+```
+
+Or try the bundled CLI in Docker on amd64 or arm64, then run the server with your [environment settings](https://github.com/Nikoxx99/replyline/blob/main/.env.example). Set `DATABASE_URL` to a PostgreSQL instance with pgvector reachable from the container and keep the generated key in your secret manager.
+
+```bash
+docker run --rm ghcr.io/nikoxx99/replyline replyline --help
+docker run --rm ghcr.io/nikoxx99/replyline replyline secrets generate-key >> .env
+docker run --rm --env-file .env ghcr.io/nikoxx99/replyline replyline db migrate
+docker run --env-file .env -p 3000:3000 ghcr.io/nikoxx99/replyline
+```
+
+[Set up a business](#get-started-in-5-minutes) · [Connect Chatwoot](#with-chatwoot) · [Use the HTTP API](#the-http-api-channel) · [Website](https://nikoxx99.github.io/replyline/)
+
+## How Replyline works
+
+Replyline answers customers and hands conversations to your team. Chatwoot connects WhatsApp, Instagram, Messenger, Telegram, email and the web widget. Any other app can send messages through the HTTP API.
 
 Use it as an **AI agent** (any model through the [AI SDK](https://ai-sdk.dev)), as a **menu chatbot** ("1. Track my order, 2. Talk to sales"), or both in the same conversation. It is small: one Node process and Postgres (no Redis, no queue), a 54 MB Docker image with no runtime dependencies that starts in about 90 ms and idles at 60-75 MB of RAM, where typical bot platforms ship 350 MB to 1.5 GB images ([numbers](docs/performance.md)). It is CLI-first and JSON in and out, so people and AI assistants change it with the same commands.
 
@@ -106,7 +140,7 @@ curl -X POST https://bot.myshop.com/v1/tenants/my-shop/messages \
 
 See [The HTTP API channel](#the-http-api-channel) for the details.
 
-Installed as a global command (`pnpm build && pnpm link --global`), all of the above is just `replyline ...`.
+With the global install, replace `pnpm replyline` with `replyline` and start the server with `replyline serve`.
 
 ## Menu flows
 
