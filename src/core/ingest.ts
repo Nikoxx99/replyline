@@ -1,7 +1,6 @@
 // Ingest: turns PDF, Word, HTML and web pages into text documents for the knowledge base.
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import { parse, type HTMLElement, NodeType, type Node } from "node-html-parser";
 
 export type Loaded = { title: string; content: string };
 
@@ -16,42 +15,243 @@ export function parseMarkdown(text: string, fallbackTitle: string): Loaded {
 
 /** Tidies whitespace: no extra blank lines and no trailing spaces. */
 function tidy(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/[ \t ]+\n/g, "\n").replace(/[ \t ]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  return text.replace(/\r\n?/g, "\n").replace(/[ \t\u00a0]+\n/g, "\n").replace(/[ \t\u00a0]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 const SKIP = new Set(["script", "style", "noscript", "template", "svg", "iframe", "nav", "footer", "header", "form", "button", "aside"]);
+const RAW_TEXT = new Set(["script", "style", "noscript", "template"]);
+const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const BLOCK = new Set(["p", "div", "section", "article", "main", "blockquote", "pre", "figure", "figcaption", "dl", "dt", "dd", "address", "table", "thead", "tbody", "ul", "ol"]);
+
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  ndash: "–", mdash: "—", hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  copy: "©", reg: "®", trade: "™", euro: "€", pound: "£", yen: "¥", bull: "•", middot: "·",
+  laquo: "«", raquo: "»", times: "×", divide: "÷",
+};
+
+function decodeEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (m, hex, dec, named) => {
+    if (hex) {
+      const cp = parseInt(hex, 16);
+      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    }
+    if (dec) {
+      const cp = parseInt(dec, 10);
+      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    }
+    return ENTITIES[named.toLowerCase()] ?? m;
+  });
+}
+
+function parseAttrs(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw))) {
+    attrs[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
+  }
+  return attrs;
+}
+
+type HtmlToken =
+  | { kind: "text"; text: string }
+  | { kind: "open"; tag: string; rawAttrs: string; selfClosing: boolean; start: number; end: number }
+  | { kind: "close"; tag: string; start: number; end: number };
+
+function* tokenizeHtml(html: string): Generator<HtmlToken> {
+  const len = html.length;
+  let i = 0;
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      if (i < len) yield { kind: "text", text: html.slice(i) };
+      return;
+    }
+    if (lt > i) yield { kind: "text", text: html.slice(i, lt) };
+
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (html.startsWith("<![CDATA[", lt)) {
+      const end = html.indexOf("]]>", lt + 9);
+      const stop = end === -1 ? len : end;
+      yield { kind: "text", text: html.slice(lt + 9, stop) };
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      i = gt === -1 ? len : gt + 1;
+      continue;
+    }
+
+    // Find tag end respecting quoted attributes.
+    let j = lt + 1;
+    let quote = "";
+    while (j < len) {
+      const ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      j++;
+    }
+    if (j >= len) {
+      yield { kind: "text", text: html.slice(lt) };
+      return;
+    }
+
+    const inside = html.slice(lt + 1, j).trim();
+    const end = j + 1;
+    i = end;
+
+    if (!inside) continue;
+    if (inside[0] === "/") {
+      const tag = inside.slice(1).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (tag) yield { kind: "close", tag, start: lt, end };
+      continue;
+    }
+
+    const selfClosing = inside.endsWith("/");
+    const body = selfClosing ? inside.slice(0, -1).trim() : inside;
+    const sp = body.search(/[\s/]/);
+    const tag = (sp === -1 ? body : body.slice(0, sp)).toLowerCase();
+    if (!/^[a-z][a-z0-9:-]*$/.test(tag)) {
+      yield { kind: "text", text: html.slice(lt, end) };
+      continue;
+    }
+    const rawAttrs = sp === -1 ? "" : body.slice(sp + 1);
+    yield { kind: "open", tag, rawAttrs, selfClosing: selfClosing || VOID.has(tag), start: lt, end };
+
+    if (!selfClosing && RAW_TEXT.has(tag)) {
+      const closeRe = new RegExp(`</${tag}\\s*>`, "ig");
+      closeRe.lastIndex = i;
+      const m = closeRe.exec(html);
+      if (m) {
+        yield { kind: "close", tag, start: m.index, end: m.index + m[0].length };
+        i = m.index + m[0].length;
+      } else {
+        i = len;
+      }
+    }
+  }
+}
+
+function extractSection(html: string, target: string): string | null {
+  let depth = 0;
+  let contentStart = -1;
+  for (const tok of tokenizeHtml(html)) {
+    if (tok.kind === "open" && tok.tag === target && !tok.selfClosing) {
+      if (depth === 0) contentStart = tok.end;
+      depth++;
+    } else if (tok.kind === "close" && tok.tag === target && depth > 0) {
+      depth--;
+      if (depth === 0 && contentStart !== -1) return html.slice(contentStart, tok.start);
+    }
+  }
+  return contentStart !== -1 ? html.slice(contentStart) : null;
+}
+
+function stripTagsText(fragment: string): string {
+  const parts: string[] = [];
+  for (const tok of tokenizeHtml(fragment)) {
+    if (tok.kind === "text") parts.push(decodeEntities(tok.text));
+  }
+  return parts.join("").replace(/\s+/g, " ").trim();
+}
+
+function extractLinks(html: string): string[] {
+  const hrefs: string[] = [];
+  for (const tok of tokenizeHtml(html)) {
+    if (tok.kind === "open" && tok.tag === "a" && tok.rawAttrs) {
+      const attrs = parseAttrs(tok.rawAttrs);
+      if (attrs.href) hrefs.push(attrs.href);
+    }
+  }
+  return hrefs;
+}
 
 /** HTML → text with minimal structure (headings, lists, tables), which is what helps search. */
 export function htmlToText(html: string): Loaded {
-  const root = parse(html, { comment: false, blockTextElements: { script: false, style: false, noscript: false, pre: true } });
-  const title = (root.querySelector("h1")?.text || root.querySelector("title")?.text || "").replace(/\s+/g, " ").trim();
-  const body = root.querySelector("main") ?? root.querySelector("article") ?? root.querySelector("body") ?? root;
+  const h1 = extractSection(html, "h1");
+  const titleTag = extractSection(html, "title");
+  const title = (h1 ? stripTagsText(h1) : "") || (titleTag ? stripTagsText(titleTag) : "");
+  const body = extractSection(html, "main") ?? extractSection(html, "article") ?? extractSection(html, "body") ?? html;
 
   const out: string[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === NodeType.TEXT_NODE) {
-      out.push(node.text.replace(/\s+/g, " "));
-      return;
+  const skipStack: string[] = [];
+  let headingLevel = 0;
+  let headingBuf: string[] = [];
+
+  for (const tok of tokenizeHtml(body)) {
+    if (skipStack.length > 0) {
+      if (tok.kind === "open" && !tok.selfClosing && tok.tag === skipStack.at(-1)) {
+        skipStack.push(tok.tag);
+      } else if (tok.kind === "close" && tok.tag === skipStack.at(-1)) {
+        skipStack.pop();
+      }
+      continue;
     }
-    if (node.nodeType !== NodeType.ELEMENT_NODE) return;
-    const el = node as HTMLElement;
-    const tag = el.tagName?.toLowerCase() ?? "";
-    if (SKIP.has(tag) || el.getAttribute("aria-hidden") === "true" || el.getAttribute("hidden") !== undefined) return;
-    const h = tag.match(/^h([1-6])$/);
-    if (h) {
-      out.push(`\n\n${"#".repeat(Number(h[1]))} ${el.text.replace(/\s+/g, " ").trim()}\n\n`);
-      return;
+
+    if (tok.kind === "text") {
+      const clean = decodeEntities(tok.text).replace(/\s+/g, " ");
+      if (headingLevel > 0) headingBuf.push(clean);
+      else out.push(clean);
+      continue;
     }
-    if (tag === "br") return void out.push("\n");
-    if (tag === "li") out.push("\n- ");
-    if (tag === "tr") out.push("\n");
-    if (BLOCK.has(tag)) out.push("\n\n");
-    for (const child of el.childNodes) walk(child);
+
+    if (tok.kind === "open") {
+      const tag = tok.tag;
+      let hidden = SKIP.has(tag);
+      if (!hidden && tok.rawAttrs && (tok.rawAttrs.includes("hidden") || tok.rawAttrs.includes("aria-hidden"))) {
+        const attrs = parseAttrs(tok.rawAttrs);
+        hidden = attrs["aria-hidden"] === "true" || "hidden" in attrs;
+      }
+      if (hidden) {
+        if (!tok.selfClosing) skipStack.push(tag);
+        continue;
+      }
+      const h = tag.match(/^h([1-6])$/);
+      if (h && !tok.selfClosing) {
+        headingLevel = Number(h[1]);
+        headingBuf = [];
+        continue;
+      }
+      if (headingLevel > 0) continue;
+      if (tag === "br") {
+        out.push("\n");
+      } else if (tag === "li") {
+        out.push("\n- ");
+      } else if (tag === "tr") {
+        out.push("\n");
+      } else if (BLOCK.has(tag)) {
+        out.push("\n\n");
+      }
+      continue;
+    }
+
+    // Closing tag.
+    const tag = tok.tag;
+    if (headingLevel > 0) {
+      if (tag === `h${headingLevel}`) {
+        const text = headingBuf.join("").replace(/\s+/g, " ").trim();
+        out.push(`\n\n${"#".repeat(headingLevel)} ${text}\n\n`);
+        headingLevel = 0;
+        headingBuf = [];
+      }
+      continue;
+    }
     if (tag === "td" || tag === "th") out.push(" | ");
     if (BLOCK.has(tag)) out.push("\n\n");
-  };
-  walk(body);
+  }
+
   const content = tidy(out.join("").split("\n").map((l) => l.replace(/\s*\|\s*$/, "").trim()).join("\n"));
   return { title, content };
 }
@@ -116,9 +316,9 @@ export async function fetchPage(url: string): Promise<WebPage> {
   const page = htmlToText(text);
   const base = new URL(finalUrl);
   const links = new Set<string>();
-  for (const a of parse(text).querySelectorAll("a[href]")) {
+  for (const href of extractLinks(text)) {
     try {
-      const u = new URL(a.getAttribute("href")!, base);
+      const u = new URL(href, base);
       u.hash = "";
       if (u.origin === base.origin && /^https?:$/.test(u.protocol) && !/\.(jpe?g|png|gif|webp|svg|zip|mp4|mp3|css|js)$/i.test(u.pathname)) links.add(u.toString());
     } catch { /* invalid link */ }
