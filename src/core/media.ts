@@ -13,10 +13,40 @@ async function download(url: string): Promise<{ bytes: Uint8Array; mediaType: st
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000), redirect: "follow" });
   if (!res.ok) throw new Error(`download returned ${res.status}`);
   const declared = Number(res.headers.get("content-length") ?? 0);
-  if (declared > max) throw new Error(`the file is larger than ${config.mediaMaxMb} MB`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > max) throw new Error(`the file is larger than ${config.mediaMaxMb} MB`);
+  if (declared > max) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`the file is larger than ${config.mediaMaxMb} MB`);
+  }
   const type = res.headers.get("content-type")?.split(";")[0].trim() || null;
+  if (!res.body) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > max) throw new Error(`the file is larger than ${config.mediaMaxMb} MB`);
+    return { bytes, mediaType: type };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`the file is larger than ${config.mediaMaxMb} MB`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return { bytes: chunks[0], mediaType: type };
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
   return { bytes, mediaType: type };
 }
 
@@ -51,14 +81,13 @@ export async function attachmentToText(a: Attachment): Promise<{ text: string; n
 
 /** Full text of a Chatwoot message: what was typed plus its converted attachments. */
 export async function messageText(payload: { content?: unknown; attachments?: Attachment[] }) {
-  const parts: string[] = [];
-  const notes: MediaNote[] = [];
+  const attachments = payload.attachments ?? [];
+  const results = attachments.length <= 1
+    ? (attachments.length ? [await attachmentToText(attachments[0])] : [])
+    : await Promise.all(attachments.map((a) => attachmentToText(a)));
+  const parts = results.map((r) => r.text);
+  const notes = results.map((r) => r.note);
   const written = String(payload.content ?? "").trim();
-  for (const a of payload.attachments ?? []) {
-    const r = await attachmentToText(a);
-    parts.push(r.text);
-    notes.push(r.note);
-  }
   if (written) parts.push(written);
   return { text: parts.join("\n"), notes };
 }

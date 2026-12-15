@@ -1,15 +1,30 @@
 import pg from "pg";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { config } from "./config.js";
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl });
+const poolMax = Number(process.env.DB_POOL_MAX ?? 15);
+const lockPoolMax = Number(process.env.DB_LOCK_POOL_MAX ?? 20);
+
+export const pool = new pg.Pool({
+  connectionString: config.databaseUrl,
+  max: Number.isFinite(poolMax) && poolMax > 0 ? poolMax : 15,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+  allowExitOnIdle: true,
+});
 /**
  * Separate connections for per-conversation locks: the turn holding a lock keeps using `pool`,
  * so many concurrent conversations never wait on a connection that is never released.
  */
-export const lockPool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+export const lockPool = new pg.Pool({
+  connectionString: config.databaseUrl,
+  max: Number.isFinite(lockPoolMax) && lockPoolMax > 0 ? lockPoolMax : 20,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+  allowExitOnIdle: true,
+});
 
 export async function closeDb() {
   await Promise.all([pool.end(), lockPool.end()]);
@@ -22,7 +37,15 @@ export async function query<T extends pg.QueryResultRow = any>(text: string, par
 /** Formats an array of numbers as pgvector text. */
 export const toVector = (v: number[]) => `[${v.join(",")}]`;
 
-const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "migrations");
+function resolveMigrationsDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const candidate of [join(here, "..", "..", "migrations"), join(here, "..", "migrations"), join(process.cwd(), "migrations")]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return join(here, "..", "..", "migrations");
+}
+
+const migrationsDir = resolveMigrationsDir();
 
 export async function migrate(): Promise<string[]> {
   await query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);

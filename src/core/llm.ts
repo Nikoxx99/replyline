@@ -1,23 +1,34 @@
 // Model layer: the one place to switch providers.
-import { generateText, embedMany, transcribe as sdkTranscribe, isStepCount, type ModelMessage, type ToolSet } from "ai";
-import { createOpenAI } from "@ai-sdk/openai";
-import { anthropic } from "@ai-sdk/anthropic";
+// Heavy SDK and provider modules are lazy-loaded on first use so CLI commands and server startup stay lean.
+import type { ModelMessage, ToolSet } from "ai";
 import { createHash } from "node:crypto";
 import { config } from "./config.js";
-import { createFakeModel } from "./fake-model.js";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
-const openai = createOpenAI(config.openaiBaseUrl ? { baseURL: config.openaiBaseUrl } : {});
+let aiMod: Promise<typeof import("ai")> | undefined;
+const loadAi = () => (aiMod ??= import("ai"));
 
-function chatModel() {
+let openaiClient: Promise<ReturnType<typeof import("@ai-sdk/openai").createOpenAI>> | undefined;
+const loadOpenAI = () =>
+  (openaiClient ??= import("@ai-sdk/openai").then(({ createOpenAI }) =>
+    createOpenAI(config.openaiBaseUrl ? { baseURL: config.openaiBaseUrl } : {}),
+  ));
+
+let anthropicMod: Promise<typeof import("@ai-sdk/anthropic")> | undefined;
+const loadAnthropic = () => (anthropicMod ??= import("@ai-sdk/anthropic"));
+
+let fakeModelMod: Promise<typeof import("./fake-model.js")> | undefined;
+const loadFakeModel = () => (fakeModelMod ??= import("./fake-model.js"));
+
+async function chatModel() {
   switch (config.llmProvider) {
     case "openai":
-      return openai(config.llmModel);
+      return (await loadOpenAI())(config.llmModel);
     case "anthropic":
-      return anthropic(config.llmModel);
+      return (await loadAnthropic()).anthropic(config.llmModel);
     case "fake":
-      return createFakeModel();
+      return (await loadFakeModel()).createFakeModel();
     default:
       throw new Error(`Unknown LLM_PROVIDER: ${config.llmProvider}`);
   }
@@ -27,7 +38,8 @@ export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${con
 
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[]): Promise<string> {
-  const { text } = await generateText({ model: chatModel(), system, messages });
+  const [{ generateText }, model] = await Promise.all([loadAi(), chatModel()]);
+  const { text } = await generateText({ model, system, messages });
   return text.trim();
 }
 
@@ -36,8 +48,9 @@ export type ToolTrace = { name: string; input: unknown; output: unknown };
 /** Generates the agent's reply, letting it use tools for a few steps. */
 export async function respond(system: string, messages: ModelMessage[], tools: ToolSet = {}) {
   const hasTools = Object.keys(tools).length > 0;
+  const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel()]);
   const result = await generateText({
-    model: chatModel(), system, messages,
+    model, system, messages,
     ...(hasTools ? { tools, stopWhen: isStepCount(config.maxToolSteps) } : {}),
   });
   const trace: ToolTrace[] = [];
@@ -51,6 +64,7 @@ export async function embed(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
   if (config.embeddingProvider === "fake") return texts.map((t) => fakeEmbedding(t, config.embeddingDim));
   if (config.embeddingProvider !== "openai") throw new Error(`Unknown EMBEDDING_PROVIDER: ${config.embeddingProvider}`);
+  const [{ embedMany }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
   const { embeddings } = await embedMany({ model: openai.embedding(config.embeddingModel), values: texts });
   for (const e of embeddings) {
     if (e.length !== config.embeddingDim) {
@@ -69,6 +83,7 @@ export async function transcribe(audio: Uint8Array): Promise<string | null> {
       // In tests the "audio" is plain text: the whole flow runs without keys.
       return new TextDecoder().decode(audio).trim();
     case "openai": {
+      const [{ transcribe: sdkTranscribe }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
       const { text } = await sdkTranscribe({ model: openai.transcription(config.transcriptionModel), audio });
       return text.trim();
     }
@@ -78,10 +93,7 @@ export async function transcribe(audio: Uint8Array): Promise<string | null> {
 }
 
 const DESCRIBE_PROMPT = `DESCRIBE_IMAGE
-A customer sent this image to a business over chat. Describe it in one or two sentences for the support
-agent: what it shows and what it seems to be for (payment receipt, product, damage, screenshot...).
-Copy any useful data verbatim (amounts, references, dates, product names).
-Reply only with the description, in English.`;
+Describe this customer chat image in 1-2 English sentences for support: what it shows and its purpose (receipt, product, damage, screenshot...). Copy verbatim any key data (amounts, references, dates, product names). Reply only with the description.`;
 
 /** Turns an image into text so the agent, the history and learning can use it. */
 export async function describeImage(image: Uint8Array, mediaType: string): Promise<string> {
