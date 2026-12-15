@@ -1,4 +1,4 @@
--- Mostrador: esquema inicial.
+-- Replyline: esquema inicial.
 -- {{EMBEDDING_DIM}} se reemplaza al migrar con el valor de EMBEDDING_DIM (por defecto 1536).
 
 CREATE EXTENSION IF NOT EXISTS vector;

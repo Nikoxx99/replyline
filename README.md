@@ -1,10 +1,10 @@
-# Mostrador
+# Replyline
 
 Agente de IA de código abierto para atender clientes por WhatsApp, Instagram y Messenger a través de [Chatwoot](https://www.chatwoot.com/), con:
 
 - **Conocimiento propio por empresa** (RAG sobre Postgres + pgvector), separado por empresa desde el primer día.
 - **Un CLI** para que cada empresa cargue, edite, consulte y borre su información sin tocar código.
-- **Aprendizaje de los chats**: cuando se resuelve una conversación, Mostrador propone preguntas frecuentes a partir de lo que respondieron los asesores. Nada entra al conocimiento sin que una persona lo apruebe.
+- **Aprendizaje de los chats**: cuando se resuelve una conversación, Replyline propone preguntas frecuentes a partir de lo que respondieron los asesores. Nada entra al conocimiento sin que una persona lo apruebe.
 - **Paso a humano**: si no sabe, si el cliente pide una persona o si el tema es delicado, deja una nota interna y pasa la conversación a los asesores en Chatwoot.
 
 Licencia: Apache 2.0.
@@ -16,56 +16,56 @@ Licencia: Apache 2.0.
 ```
 WhatsApp / Instagram / Messenger
             │
-         Chatwoot  ──(webhook del Agent Bot)──►  Mostrador  ──►  Postgres + pgvector
+         Chatwoot  ──(webhook del Agent Bot)──►  Replyline  ──►  Postgres + pgvector
             ▲                                       │             (conocimiento, chats, FAQs)
             └──────── respuesta / paso a humano ────┘
                                                     ▲
-                                       mostrador (CLI) — lo usa la empresa
+                                       replyline (CLI) — lo usa la empresa
 ```
 
-Chatwoot ya unifica los canales (incluida la coexistencia de WhatsApp), así que Mostrador no habla con Meta directamente: solo recibe los eventos de Chatwoot y responde por su API. Más detalle en [docs/arquitectura.md](docs/arquitectura.md).
+Chatwoot ya unifica los canales (incluida la coexistencia de WhatsApp), así que Replyline no habla con Meta directamente: solo recibe los eventos de Chatwoot y responde por su API. Más detalle en [docs/arquitectura.md](docs/arquitectura.md).
 
 ## Empezar en 5 minutos
 
 Requisitos: Node 22+ y Postgres 16 con pgvector (o Docker).
 
 ```bash
-git clone <este-repo> mostrador && cd mostrador
+git clone <este-repo> replyline && cd replyline
 npm install
 cp .env.example .env            # pon tu OPENAI_API_KEY (o ANTHROPIC_API_KEY + embeddings de OpenAI)
 docker compose up -d db         # Postgres con pgvector
-npm run mostrador -- db migrar
+npm run replyline -- db migrar
 ```
 
 Crea tu empresa y carga conocimiento:
 
 ```bash
-npm run mostrador -- empresa crear mi-tienda -n "Mi Tienda" \
+npm run replyline -- empresa crear mi-tienda -n "Mi Tienda" \
   --chatwoot-url https://chat.mitienda.com --cuenta 1 --token-bot <TOKEN_DEL_AGENT_BOT> \
   --instrucciones examples/instrucciones.md
 
-export MOSTRADOR_TENANT=mi-tienda
-npm run mostrador -- kb importar examples/conocimiento
-npm run mostrador -- kb buscar "cuánto cuesta el envío"
-npm run mostrador -- preguntar "¿Hacen envíos a Medellín?"
+export REPLYLINE_TENANT=mi-tienda
+npm run replyline -- kb importar examples/conocimiento
+npm run replyline -- kb buscar "cuánto cuesta el envío"
+npm run replyline -- preguntar "¿Hacen envíos a Medellín?"
 ```
 
 Arranca el receptor de webhooks y conéctalo a Chatwoot:
 
 ```bash
 npm run serve
-npm run mostrador -- empresa webhook mi-tienda --base-url https://bot.mitienda.com
+npm run replyline -- empresa webhook mi-tienda --base-url https://bot.mitienda.com
 ```
 
 En Chatwoot: **Configuración → Bots → Agregar bot**, pega esa URL como *Webhook URL*, copia el token del bot al comando `empresa editar mi-tienda --token-bot ...` y asigna el bot a las bandejas (WhatsApp, Instagram, Messenger). Para que también aprenda al resolver conversaciones, crea en **Integraciones → Webhooks** un webhook con la misma URL y el evento *Conversation Status Changed*.
 
-Las conversaciones en estado **Pendiente** las atiende Mostrador. Cuando pasa a humano, las cambia a **Abierta**. Un asesor puede devolverla al bot cambiándola otra vez a Pendiente.
+Las conversaciones en estado **Pendiente** las atiende Replyline. Cuando pasa a humano, las cambia a **Abierta**. Un asesor puede devolverla al bot cambiándola otra vez a Pendiente.
 
-Instalado como comando global (`npm run build && npm link`), todo lo anterior es simplemente `mostrador ...`.
+Instalado como comando global (`npm run build && npm link`), todo lo anterior es simplemente `replyline ...`.
 
 ## El CLI
 
-Todos los comandos aceptan `-e <empresa>` o usan `MOSTRADOR_TENANT`. Casi todos tienen alias en inglés (`kb add`, `kb ls`, `faq approve`...) y `--json` para usarlos en scripts.
+Todos los comandos aceptan `-e <empresa>` o usan `REPLYLINE_TENANT`. Casi todos tienen alias en inglés (`kb add`, `kb ls`, `faq approve`...) y `--json` para usarlos en scripts.
 
 | Comando | Qué hace |
 |---|---|
@@ -106,7 +106,7 @@ Usa el [AI SDK](https://ai-sdk.dev) (Apache 2.0), así que el proveedor se cambi
 ## Pruebas
 
 ```bash
-DATABASE_URL=postgres://mostrador:mostrador@localhost:5432/mostrador_test npm test
+DATABASE_URL=postgres://replyline:replyline@localhost:5432/replyline_test npm test
 ```
 
 Corre todo el flujo con modelos falsos y un Chatwoot falso: carga, edición y búsqueda de conocimiento, respuesta a un cliente, paso a humano, aprendizaje de una FAQ y su aprobación.

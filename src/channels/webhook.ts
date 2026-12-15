@@ -43,7 +43,7 @@ export async function handleEvent(tenant: Tenant, payload: any, client?: Chatwoo
     await cw.sendMessage(conversationId, reply.text);
     await saveMessage(tenant.id, { conversationId, role: "bot", content: reply.text });
     if (reply.kind === "handoff") {
-      await cw.sendPrivateNote(conversationId, `Mostrador pasó la conversación a un humano. Motivo: ${reply.reason}`);
+      await cw.sendPrivateNote(conversationId, `Replyline pasó la conversación a un humano. Motivo: ${reply.reason}`);
       await cw.handoff(conversationId);
       await logEvent(tenant.id, conversationId, "handoff", { reason: reply.reason });
       return { action: "handoff", reason: reply.reason };

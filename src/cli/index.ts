@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CLI de Mostrador: gestiona empresas, conocimiento y lo que el agente aprende.
+// CLI de Replyline: gestiona empresas, conocimiento y lo que el agente aprende.
 import { Command } from "commander";
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, mkdtempSync } from "node:fs";
 import { join, basename, extname } from "node:path";
@@ -21,10 +21,10 @@ import { ChatwootClient } from "../channels/chatwoot.js";
 
 const program = new Command();
 program
-  .name("mostrador")
+  .name("replyline")
   .description("Agente de atención al cliente sobre Chatwoot, con conocimiento propio por empresa.")
   .version("0.1.0")
-  .option("-e, --empresa <slug>", "empresa sobre la que se trabaja (o MOSTRADOR_TENANT)");
+  .option("-e, --empresa <slug>", "empresa sobre la que se trabaja (o REPLYLINE_TENANT)");
 
 const tenant = () => resolveTenant(program.opts().empresa);
 const short = (id: string) => id.slice(0, 8);
@@ -53,7 +53,7 @@ async function confirm(question: string) {
 
 /** Abre el texto en $EDITOR y devuelve lo que quede guardado. */
 function editInEditor(initial: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "mostrador-"));
+  const dir = mkdtempSync(join(tmpdir(), "replyline-"));
   const file = join(dir, "documento.md");
   writeFileSync(file, initial);
   const editor = process.env.VISUAL ?? process.env.EDITOR ?? "nano";
@@ -107,7 +107,7 @@ emp.command("editar <slug>").alias("edit")
 emp.command("listar").alias("ls").option("--json").action(run(async (o) => {
   const rows = await listTenants();
   print(o.json, rows.map(({ chatwoot_bot_token, webhook_secret, ...r }) => r), () => {
-    if (!rows.length) return console.log("No hay empresas. Crea una con: mostrador empresa crear <slug> -n <nombre>");
+    if (!rows.length) return console.log("No hay empresas. Crea una con: replyline empresa crear <slug> -n <nombre>");
     for (const t of rows) console.log(`${t.slug.padEnd(20)} ${t.name}  ${t.chatwoot_url ?? "(sin Chatwoot)"}`);
   });
 }));
@@ -255,7 +255,7 @@ faq.command("aprender <conversacion>").alias("learn").description("propone FAQs 
       }
     }
     const faqs = await learnFromConversation(t.id, id);
-    console.log(faqs.length ? `${faqs.length} FAQs propuestas. Revísalas con: mostrador faq pendientes` : "No salió ninguna FAQ reutilizable.");
+    console.log(faqs.length ? `${faqs.length} FAQs propuestas. Revísalas con: replyline faq pendientes` : "No salió ninguna FAQ reutilizable.");
   }));
 
 // ---------------- probar y servir ----------------
@@ -274,7 +274,7 @@ program.command("servir").alias("serve").description("arranca el receptor de web
   .action(async (o) => {
     const app = createApp();
     serve({ fetch: app.fetch, port: o.puerto });
-    console.log(`Mostrador escuchando en http://localhost:${o.puerto}`);
+    console.log(`Replyline escuchando en http://localhost:${o.puerto}`);
   });
 
 program.parseAsync();

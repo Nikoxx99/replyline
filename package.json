@@ -1,12 +1,12 @@
 {
-  "name": "mostrador",
+  "name": "replyline",
   "version": "0.1.0",
   "description": "Agente de IA de código abierto para atender clientes en WhatsApp, Instagram y Messenger a través de Chatwoot, con RAG por empresa, aprendizaje de conversaciones y un CLI para gestionar el conocimiento.",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli/index.ts",
-    "mostrador": "tsx src/cli/index.ts",
+    "replyline": "tsx src/cli/index.ts",
     "serve": "tsx src/cli/index.ts serve",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bash scripts/smoke.sh"
@@ -41,7 +41,7 @@
   },
   "type": "module",
   "bin": {
-    "mostrador": "dist/cli/index.js"
+    "replyline": "dist/cli/index.js"
   },
   "engines": {
     "node": ">=22"

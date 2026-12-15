@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LLM_PROVIDER=fake EMBEDDING_PROVIDER=fake EMBEDDING_DIM=${EMBEDDING_DIM:-256}
-export DATABASE_URL=${DATABASE_URL:-postgres://mostrador:mostrador@localhost:5432/mostrador_test}
+export DATABASE_URL=${DATABASE_URL:-postgres://replyline:replyline@localhost:5432/replyline_test}
 SLUG="prueba-$RANDOM"
 M="npx tsx src/cli/index.ts -e $SLUG"
 WORK=$(mktemp -d)

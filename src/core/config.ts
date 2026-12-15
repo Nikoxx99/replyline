@@ -15,7 +15,7 @@ loadDotEnv();
 const env = (key: string, fallback?: string) => process.env[key] ?? fallback;
 
 export const config = {
-  databaseUrl: env("DATABASE_URL", "postgres://mostrador:mostrador@localhost:5432/mostrador")!,
+  databaseUrl: env("DATABASE_URL", "postgres://replyline:replyline@localhost:5432/replyline")!,
   port: Number(env("PORT", "3000")),
   /** openai | anthropic | fake (fake sirve para pruebas sin llaves) */
   llmProvider: env("LLM_PROVIDER", "openai")!,
@@ -26,7 +26,7 @@ export const config = {
   embeddingDim: Number(env("EMBEDDING_DIM", "1536")),
   /** Para usar un servidor compatible con OpenAI (Ollama, vLLM, LiteLLM...). */
   openaiBaseUrl: env("OPENAI_BASE_URL"),
-  defaultTenant: env("MOSTRADOR_TENANT"),
+  defaultTenant: env("REPLYLINE_TENANT"),
   topK: Number(env("RAG_TOP_K", "5")),
   historyMessages: Number(env("HISTORY_MESSAGES", "12")),
   learnOnResolve: env("LEARN_ON_RESOLVE", "true") === "true",

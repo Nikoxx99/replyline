@@ -15,13 +15,13 @@ export type Tenant = {
 
 export async function getTenant(slug: string): Promise<Tenant> {
   const { rows } = await query<Tenant>("SELECT * FROM tenants WHERE slug = $1", [slug]);
-  if (!rows[0]) throw new Error(`No existe la empresa "${slug}". Créala con: mostrador empresa crear ${slug}`);
+  if (!rows[0]) throw new Error(`No existe la empresa "${slug}". Créala con: replyline empresa crear ${slug}`);
   return rows[0];
 }
 
 export async function resolveTenant(slug?: string): Promise<Tenant> {
   const s = slug ?? config.defaultTenant;
-  if (!s) throw new Error("Indica la empresa con --empresa <slug> o la variable MOSTRADOR_TENANT.");
+  if (!s) throw new Error("Indica la empresa con --empresa <slug> o la variable REPLYLINE_TENANT.");
   return getTenant(s);
 }
 
