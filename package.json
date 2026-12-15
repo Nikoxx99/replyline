@@ -1,9 +1,19 @@
 {
   "name": "replyline",
   "version": "0.4.0",
-  "description": "Open-source, channel-agnostic engine for AI agents and menu chatbots, with Chatwoot (WhatsApp, Instagram, Messenger, Telegram...) built in and an HTTP API for any app: per-tenant RAG, tools, flows, durable turns, voice notes, learning, evals, a CLI and post-quantum encryption of stored secrets.",
+  "description": "Self-hosted AI customer support agents and menu chatbots for WhatsApp, Instagram and Telegram through Chatwoot, or any app via HTTP. Includes RAG, API tools and human handoff.",
+  "author": "Nicolás Echeverry (https://nicodelatam.com)",
+  "homepage": "https://nikoxx99.github.io/replyline/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nikoxx99/replyline.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Nikoxx99/replyline/issues"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "prepublishOnly": "pnpm build",
     "dev": "tsx src/cli/index.ts",
     "replyline": "tsx src/cli/index.ts",
     "serve": "tsx src/cli/index.ts serve",
@@ -15,6 +25,17 @@
   },
   "keywords": [
     "chatbot",
+    "chatbot-framework",
+    "whatsapp-bot",
+    "chatwoot-bot",
+    "ai-agent",
+    "customer-support",
+    "helpdesk",
+    "menu-bot",
+    "human-handoff",
+    "ai-sdk",
+    "llm",
+    "self-hosted",
     "omnichannel",
     "chatwoot",
     "telegram",
@@ -30,7 +51,10 @@
   "license": "Apache-2.0",
   "files": [
     "dist",
-    "migrations"
+    "migrations",
+    "flow.schema.json",
+    "README.md",
+    "LICENSE"
   ],
   "dependencies": {},
   "devDependencies": {
