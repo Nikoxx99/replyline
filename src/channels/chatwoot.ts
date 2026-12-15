@@ -1,11 +1,11 @@
-// Cliente mínimo de la API de Chatwoot para un Agent Bot.
-// WhatsApp, Instagram y Messenger llegan aquí ya unificados por Chatwoot.
+// Minimal Chatwoot API client for an Agent Bot.
+// WhatsApp, Instagram, Messenger and the other channels arrive here already unified by Chatwoot.
 import type { Tenant } from "../core/tenants.js";
 
 export class ChatwootClient {
   constructor(private tenant: Tenant) {
     if (!tenant.chatwoot_url || !tenant.chatwoot_account_id || !tenant.chatwoot_bot_token) {
-      throw new Error(`La empresa "${tenant.slug}" no tiene configurado Chatwoot (url, cuenta y token del bot).`);
+      throw new Error(`Tenant "${tenant.slug}" has no Chatwoot setup (URL, account and bot token).`);
     }
   }
 
@@ -15,36 +15,36 @@ export class ChatwootClient {
       method,
       headers: {
         "Content-Type": "application/json",
-        // Chatwoot acepta el token del bot en este encabezado (y Bearer en versiones recientes).
+        // Chatwoot takes the bot token in this header (and as Bearer in recent versions).
         api_access_token: this.tenant.chatwoot_bot_token!,
         Authorization: `Bearer ${this.tenant.chatwoot_bot_token}`,
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (!res.ok) throw new Error(`Chatwoot ${method} ${path} respondió ${res.status}: ${await res.text()}`);
+    if (!res.ok) throw new Error(`Chatwoot ${method} ${path} returned ${res.status}: ${await res.text()}`);
     return res.json();
   }
 
-  /** Envía una respuesta pública al cliente en la conversación. */
+  /** Sends a public reply to the customer in the conversation. */
   sendMessage(conversationId: number, content: string) {
     return this.request("POST", `/conversations/${conversationId}/messages`, {
       content, message_type: "outgoing", private: false,
     });
   }
 
-  /** Nota interna visible solo para los asesores. */
+  /** Internal note visible only to human agents. */
   sendPrivateNote(conversationId: number, content: string) {
     return this.request("POST", `/conversations/${conversationId}/messages`, {
       content, message_type: "outgoing", private: true,
     });
   }
 
-  /** Pasa la conversación a un humano: de "pending" (bot) a "open" (asesores). */
+  /** Hands the conversation to a human: from "pending" (bot) to "open" (agents). */
   handoff(conversationId: number) {
     return this.request("POST", `/conversations/${conversationId}/toggle_status`, { status: "open" });
   }
 
-  /** Mensajes de una conversación, para aprender de chats que no pasaron por el webhook. */
+  /** Messages of a conversation, to learn from chats that did not go through the webhook. */
   async listMessages(conversationId: number): Promise<any[]> {
     const data = await this.request("GET", `/conversations/${conversationId}/messages`);
     return data.payload ?? [];

@@ -1,4 +1,4 @@
-// Pruebas sin base de datos: piezas puras del agente, la ingesta, las herramientas y las evaluaciones.
+// Tests without a database: pure pieces of the agent, ingest, tools, evals and encryption.
 import "./env.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,63 +8,99 @@ import { grade, parseCasesFile } from "../src/core/evals.js";
 import { htmlToText, loadFile, parseMarkdown } from "../src/core/ingest.js";
 import { parseParam, parseHeader, maskHeaders } from "../src/core/tools.js";
 import { redact } from "../src/core/learning.js";
+import {
+  decryptSecret, encryptSecret, formatPublicKey, generateKey, isEncrypted, parsePrivateKey, parsePublicKey,
+} from "../src/core/secrets.js";
 
-test("parte textos largos en fragmentos con solape", () => {
-  const text = Array.from({ length: 30 }, (_, i) => `Párrafo ${i} ${"palabra ".repeat(20)}`).join("\n\n");
+test("splits long texts into overlapping chunks", () => {
+  const text = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"word ".repeat(20)}`).join("\n\n");
   const chunks = chunkText(text, 500, 100);
   assert.ok(chunks.length > 5);
   assert.ok(chunks.every((c) => c.length <= 750));
 });
 
-test("lee la marca de traspaso con categoría", () => {
-  assert.deepEqual(parseHandoff("TRANSFERIR: [reclamo] cobro doble"), { category: "reclamo", reason: "cobro doble" });
-  assert.deepEqual(parseHandoff("TRANSFERIR: [Sin información] no sé"), { category: "sin_informacion", reason: "no sé" });
-  assert.deepEqual(parseHandoff("TRANSFERIR: el cliente quiere una persona"), { category: "otro", reason: "el cliente quiere una persona" });
-  assert.equal(parseHandoff("Claro, el envío cuesta 8.000. TRANSFERIR: no aplica"), null);
+test("reads the handoff mark with its category and customer message", () => {
+  assert.deepEqual(parseHandoff("HANDOFF: [complaint] double charge"), { category: "complaint", reason: "double charge" });
+  assert.deepEqual(parseHandoff("HANDOFF: [No info] I don't know"), { category: "no_info", reason: "I don't know" });
+  assert.deepEqual(parseHandoff("HANDOFF: the customer wants a person"), { category: "other", reason: "the customer wants a person" });
+  assert.deepEqual(parseHandoff("HANDOFF: [payment] refund request\nTe paso con una persona del equipo."),
+    { category: "payment", reason: "refund request", message: "Te paso con una persona del equipo." });
+  assert.equal(parseHandoff("Sure, shipping costs $8. HANDOFF: not needed"), null);
 });
 
-test("califica respuestas de las pruebas", () => {
-  const base = { expect: "answer" as const, must_include: ["8.000", "24 horas"], must_not_include: ["gratis"], expected_source: "Envíos y entregas" };
-  const ok = grade(base, { kind: "answer", text: "Llega en 24 HORAS y cuesta 8.000", sources: [{ document_id: "abc", title: "Envíos y entregas" }] });
+test("grades eval answers", () => {
+  const base = { expect: "answer" as const, must_include: ["$8", "24 hours"], must_not_include: ["free"], expected_source: "Shipping and delivery" };
+  const ok = grade(base, { kind: "answer", text: "It arrives in 24 HOURS and costs $8", sources: [{ document_id: "abc", title: "Shipping and delivery" }] });
   assert.deepEqual(ok, []);
-  const bad = grade(base, { kind: "answer", text: "Es gratis", sources: [] });
+  const bad = grade(base, { kind: "answer", text: "It's free", sources: [] });
   assert.equal(bad.length, 4);
   assert.deepEqual(grade({ ...base, expect: "handoff", must_include: [], expected_source: null }, { kind: "answer", text: "x", sources: [] }),
-    ["debía pasar a un humano y respondió"]);
+    ["should have handed off but answered"]);
 });
 
-test("lee pruebas desde JSON en español", () => {
-  const cases = parseCasesFile(JSON.stringify([{ pregunta: "¿Hay envíos?", debe_incluir: ["envío"] }, { pregunta: "Quiero un reembolso", espera: "humano" }]));
+test("reads evals from JSON", () => {
+  const cases = parseCasesFile(JSON.stringify([{ question: "Do you ship?", must_include: ["ship"], source: "Shipping" }, { question: "I want a refund", expect: "handoff" }]));
   assert.equal(cases[0].expect, "answer");
+  assert.equal(cases[0].expectedSource, "Shipping");
   assert.equal(cases[1].expect, "handoff");
+  assert.throws(() => parseCasesFile(JSON.stringify([{ question: "x", expect: "human" }])), /answer or handoff/);
 });
 
-test("convierte HTML en texto con estructura", () => {
-  const r = htmlToText(`<html><head><title>Tienda</title></head><body><nav>Menú</nav><main><h1>Envíos</h1>
-    <p>Llegan en <b>24 horas</b>.</p><ul><li>Bogotá</li><li>Cali</li></ul><script>alert(1)</script></main><footer>pie</footer></body></html>`);
-  assert.equal(r.title, "Envíos");
-  assert.match(r.content, /# Envíos/);
-  assert.match(r.content, /- Bogotá\n- Cali/);
-  assert.doesNotMatch(r.content, /Menú|pie|alert/);
+test("turns HTML into structured text", () => {
+  const r = htmlToText(`<html><head><title>Store</title></head><body><nav>Menu</nav><main><h1>Shipping</h1>
+    <p>Orders arrive in <b>24 hours</b>.</p><ul><li>Boston</li><li>Denver</li></ul><script>alert(1)</script></main><footer>foot</footer></body></html>`);
+  assert.equal(r.title, "Shipping");
+  assert.match(r.content, /# Shipping/);
+  assert.match(r.content, /- Boston\n- Denver/);
+  assert.doesNotMatch(r.content, /Menu|foot|alert/);
 });
 
-test("lee Word y PDF", async () => {
-  const docx = await loadFile("test/fixtures/garantias.docx");
-  assert.equal(docx.title, "Garantías");
-  assert.match(docx.content, /garantía de 6 meses/);
-  const pdf = await loadFile("test/fixtures/cambios.pdf");
-  assert.match(pdf.content, /15 dias siguientes/);
-  assert.deepEqual(parseMarkdown("# Hola\n\nmundo", "x"), { title: "Hola", content: "mundo" });
+test("reads Word and PDF", async () => {
+  const docx = await loadFile("test/fixtures/warranty.docx");
+  assert.equal(docx.title, "Warranty");
+  assert.match(docx.content, /6-month warranty/);
+  const pdf = await loadFile("test/fixtures/returns.pdf");
+  assert.match(pdf.content, /within 15 days/);
+  assert.deepEqual(parseMarkdown("# Hello\r\n\r\nworld", "x"), { title: "Hello", content: "world" });
 });
 
-test("define parámetros y encabezados de herramientas", () => {
-  assert.deepEqual(parseParam("numero:string:Número del pedido"), { name: "numero", type: "string", description: "Número del pedido", required: true });
-  assert.equal(parseParam("ciudad?").required, false);
-  assert.throws(() => parseParam("x:fecha"));
+test("defines tool parameters and headers", () => {
+  assert.deepEqual(parseParam("number:string:Order number"), { name: "number", type: "string", description: "Order number", required: true });
+  assert.equal(parseParam("city?").required, false);
+  assert.throws(() => parseParam("x:date"));
   assert.deepEqual(parseHeader("Authorization: Bearer abc:123"), ["Authorization", "Bearer abc:123"]);
-  assert.deepEqual(maskHeaders({ Authorization: "Bearer secreto" }), { Authorization: "Bea…" });
+  assert.deepEqual(maskHeaders({ Authorization: "Bearer secret" }), { Authorization: "Bea…" });
 });
 
-test("quita correos y teléfonos de lo aprendido", () => {
-  assert.equal(redact("Escribe a ana@correo.com o al +57 312 555 1234"), "Escribe a [correo] o al [número]");
+test("removes emails and phone numbers from what it learns", () => {
+  assert.equal(redact("Write to ana@mail.com or call +1 312 555 1234"), "Write to [email] or call [number]");
+});
+
+test("post-quantum encryption round-trips and is bound to its key and field", () => {
+  const secret = "Bearer t0k-ñ-✓";
+  const value = encryptSecret(secret, "agent_tools.headers");
+  assert.ok(isEncrypted(value));
+  assert.ok(!value.includes("t0k"));
+  assert.notEqual(encryptSecret(secret, "agent_tools.headers"), value, "every value gets a fresh encapsulation");
+  assert.equal(decryptSecret(value, "agent_tools.headers"), secret);
+  // A value moved to another column does not decrypt.
+  assert.throws(() => decryptSecret(value, "tenants.webhook_secret"), /Could not decrypt/);
+  // Nor with another key.
+  const other = parsePrivateKey(generateKey());
+  assert.throws(() => decryptSecret(value, "agent_tools.headers", [other]), /not the key/);
+  // Tampering is detected.
+  const parts = value.split(":");
+  parts[5] = parts[5].slice(0, -2) + (parts[5].endsWith("AA") ? "BB" : "AA");
+  assert.throws(() => decryptSecret(parts.join(":"), "agent_tools.headers"));
+  // Plain text saved before encryption existed comes back as is.
+  assert.equal(decryptSecret("legacy-token", "tenants.chatwoot_bot_token"), "legacy-token");
+});
+
+test("encrypts with the public key alone", () => {
+  const key = generateKey();
+  const priv = parsePrivateKey(key);
+  const pub = parsePublicKey(formatPublicKey(priv.public));
+  const value = encryptSecret("hello", "tenants.webhook_secret", pub);
+  assert.equal(decryptSecret(value, "tenants.webhook_secret", [priv]), "hello");
+  assert.throws(() => parsePrivateKey("rlsk1_short"), /key/i);
 });

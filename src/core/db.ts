@@ -6,8 +6,8 @@ import { config } from "./config.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl });
 /**
- * Conexiones aparte para los bloqueos por conversación: el turno que tiene el bloqueo sigue usando `pool`,
- * así muchas conversaciones a la vez no se quedan esperando una conexión que nunca se libera.
+ * Separate connections for per-conversation locks: the turn holding a lock keeps using `pool`,
+ * so many concurrent conversations never wait on a connection that is never released.
  */
 export const lockPool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
 
@@ -19,7 +19,7 @@ export async function query<T extends pg.QueryResultRow = any>(text: string, par
   return pool.query<T>(text, params);
 }
 
-/** Convierte un arreglo de números al formato de texto que entiende pgvector. */
+/** Formats an array of numbers as pgvector text. */
 export const toVector = (v: number[]) => `[${v.join(",")}]`;
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "migrations");

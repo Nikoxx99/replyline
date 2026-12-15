@@ -5,8 +5,8 @@ import { config } from "./config.js";
 export type Role = "customer" | "bot" | "human";
 
 /**
- * Guarda un mensaje. Devuelve su id, o null si Chatwoot ya lo había enviado (webhook repetido).
- * Los mensajes del cliente nacen sin atender (handled=false) hasta que el bot los responde.
+ * Saves a message. Returns its id, or null when Chatwoot already sent it (repeated webhook).
+ * Customer messages start unhandled (handled=false) until the bot answers them.
  */
 export async function saveMessage(tenantId: string, m: {
   conversationId: number; chatwootMessageId?: number; role: Role; content: string; handled?: boolean;
@@ -32,14 +32,14 @@ export async function getTranscript(tenantId: string, conversationId: number, li
 
 const toChat = (r: { role: Role; content: string }): ChatMessage => ({ role: r.role === "customer" ? "user" : "assistant", content: r.content });
 
-/** Si Chatwoot ya había enviado este mensaje (los webhooks se pueden repetir). */
+/** Whether Chatwoot already sent this message (webhooks can be repeated). */
 export async function messageExists(tenantId: string, chatwootMessageId?: number): Promise<boolean> {
   if (chatwootMessageId === undefined || chatwootMessageId === null) return false;
   const { rowCount } = await query("SELECT 1 FROM messages WHERE tenant_id=$1 AND chatwoot_message_id=$2", [tenantId, chatwootMessageId]);
   return (rowCount ?? 0) > 0;
 }
 
-/** Id del último mensaje del cliente en la conversación. */
+/** Id of the latest customer message in the conversation. */
 export async function lastCustomerMessageId(tenantId: string, conversationId: number): Promise<number | null> {
   const { rows } = await query<{ id: string }>(
     "SELECT max(id) AS id FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND role='customer'",
@@ -48,7 +48,7 @@ export async function lastCustomerMessageId(tenantId: string, conversationId: nu
   return rows[0]?.id ? Number(rows[0].id) : null;
 }
 
-/** Marca como atendidos los mensajes del cliente (p. ej. cuando responde un asesor). */
+/** Marks customer messages as handled (e.g. when a human agent replies). */
 export async function markHandled(tenantId: string, conversationId: number, ids?: number[]) {
   await query(
     `UPDATE messages SET handled=true WHERE tenant_id=$1 AND conversation_id=$2 AND NOT handled
@@ -60,9 +60,9 @@ export async function markHandled(tenantId: string, conversationId: number, ids?
 export type Turn = { burst: { id: number; content: string }[]; history: ChatMessage[] };
 
 /**
- * Atiende una conversación de a un turno a la vez, aunque haya varias instancias de Replyline.
- * Dentro del bloqueo, `fn` recibe los mensajes del cliente sin responder (la ráfaga) y el historial anterior.
- * Si otro turno ya respondió esos mensajes, la ráfaga llega vacía.
+ * Handles one turn of a conversation at a time, even across several Replyline instances.
+ * Inside the lock, `fn` gets the unanswered customer messages (the burst) and the earlier history.
+ * If another turn already answered those messages, the burst is empty.
  */
 export async function withConversationTurn<T>(
   tenantId: string, conversationId: number, fn: (turn: Turn) => Promise<T>,

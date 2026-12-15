@@ -1,5 +1,5 @@
-// Aprendizaje: de cada conversación resuelta se proponen preguntas frecuentes.
-// Nada entra al conocimiento sin que una persona lo apruebe desde el CLI.
+// Learning: every resolved conversation proposes FAQs.
+// Nothing enters the knowledge base until a person approves it (CLI or web panel).
 import { complete } from "./llm.js";
 import { query } from "./db.js";
 import { addDocument } from "./knowledge.js";
@@ -10,28 +10,29 @@ export type LearnedFaq = {
   status: "pending" | "approved" | "rejected"; document_id: string | null; created_at: Date;
 };
 
-const EXTRACT_PROMPT = `EXTRAER_FAQ
-Lees una conversación de atención al cliente. Extrae las preguntas que el cliente hizo y que
-un asesor humano (o el asistente) respondió de forma correcta y útil para otros clientes.
-Reglas:
-- Generaliza la pregunta (sin nombres, teléfonos, correos, direcciones ni números de pedido).
-- La respuesta debe servir para cualquier cliente; quita datos personales.
-- Omite saludos, quejas puntuales y temas que solo aplican a ese cliente.
-- Si no hay nada reutilizable, devuelve [].
-Devuelve SOLO un arreglo JSON: [{"question": "...", "answer": "..."}]`;
+const EXTRACT_PROMPT = `EXTRACT_FAQ
+You read a customer support conversation. Extract the questions the customer asked that
+a human agent (or the assistant) answered correctly, in a way useful to other customers.
+Rules:
+- Generalize the question (no names, phones, emails, addresses or order numbers).
+- The answer must work for any customer; remove personal data.
+- Skip greetings, one-off complaints and topics that only apply to that customer.
+- Write each question and answer in the language of the conversation.
+- If there is nothing reusable, return [].
+Return ONLY a JSON array: [{"question": "...", "answer": "..."}]`;
 
-/** Quita correos, teléfonos y números largos antes de guardar. */
+/** Removes emails, phone numbers and long numbers before saving. */
 export function redact(text: string): string {
   return text
-    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[correo]")
-    .replace(/\+?\d[\d\s().-]{7,}\d/g, "[número]");
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]");
 }
 
 export async function learnFromConversation(tenantId: string, conversationId: number): Promise<LearnedFaq[]> {
   const transcript = await getTranscript(tenantId, conversationId);
-  // Solo vale la pena si respondió alguien además del cliente.
+  // Only worth it if someone besides the customer replied.
   if (!transcript.some((m) => m.role === "human" || m.role === "bot")) return [];
-  const label = { customer: "Cliente", bot: "Asistente", human: "Asesor" } as const;
+  const label = { customer: "Customer", bot: "Assistant", human: "Agent" } as const;
   const text = transcript.map((m) => `${label[m.role]}: ${m.content}`).join("\n");
   const raw = await complete(EXTRACT_PROMPT, [{ role: "user", content: text }]);
 
@@ -68,18 +69,18 @@ async function getFaq(tenantId: string, idOrPrefix: string): Promise<LearnedFaq>
   const { rows } = await query<LearnedFaq>(
     "SELECT * FROM learned_faqs WHERE tenant_id=$1 AND id::text LIKE $2 || '%' LIMIT 2", [tenantId, idOrPrefix],
   );
-  if (rows.length !== 1) throw new Error(rows.length ? `El prefijo ${idOrPrefix} es ambiguo.` : `No encontré la FAQ ${idOrPrefix}.`);
+  if (rows.length !== 1) throw new Error(rows.length ? `The prefix ${idOrPrefix} is ambiguous.` : `FAQ ${idOrPrefix} not found.`);
   return rows[0];
 }
 
-/** Aprueba una FAQ (opcionalmente corregida) y la convierte en documento del conocimiento. */
+/** Approves a FAQ (optionally corrected) and turns it into a knowledge document. */
 export async function approveFaq(tenantId: string, idOrPrefix: string, edits: { question?: string; answer?: string; reviewer?: string } = {}) {
   const faq = await getFaq(tenantId, idOrPrefix);
-  if (faq.status !== "pending") throw new Error(`La FAQ ${faq.id.slice(0, 8)} ya está ${faq.status}.`);
+  if (faq.status !== "pending") throw new Error(`FAQ ${faq.id.slice(0, 8)} is already ${faq.status}.`);
   const question = edits.question ?? faq.question;
   const answer = edits.answer ?? faq.answer;
   const doc = await addDocument(tenantId, {
-    title: question, content: `Pregunta: ${question}\nRespuesta: ${answer}`, source: "faq", sourceRef: faq.id, tags: ["faq"],
+    title: question, content: `Question: ${question}\nAnswer: ${answer}`, source: "faq", sourceRef: faq.id, tags: ["faq"],
   });
   await query(
     `UPDATE learned_faqs SET status='approved', question=$3, answer=$4, document_id=$5, reviewed_by=$6, reviewed_at=now()

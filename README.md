@@ -1,198 +1,235 @@
 # Replyline
 
-Agente de IA de código abierto para atender clientes por WhatsApp, Instagram y Messenger a través de [Chatwoot](https://www.chatwoot.com/), con:
+Open-source AI agent that answers your customers on WhatsApp, Instagram, Messenger and every other channel you run through [Chatwoot](https://www.chatwoot.com/). It comes with:
 
-- **Conocimiento propio por empresa** (RAG sobre Postgres + pgvector), separado por empresa desde el primer día. Se carga desde Markdown, texto, PDF, Word o páginas web.
-- **Herramientas**: el agente consulta en vivo la API de la empresa (pedidos, inventario, citas) cuando la pregunta lo necesita.
-- **Mensajes como los escribe la gente**: espera a que el cliente termine su ráfaga de mensajes y responde todo junto; entiende notas de voz (transcripción) e imágenes.
-- **Aprendizaje de los chats**: cuando se resuelve una conversación, Replyline propone preguntas frecuentes a partir de lo que respondieron los asesores. Nada entra al conocimiento sin que una persona lo apruebe, desde el CLI o el panel web.
-- **Paso a humano**: si no sabe, si el cliente pide una persona o si el tema es delicado, deja una nota interna con el motivo y pasa la conversación a los asesores en Chatwoot.
-- **Métricas y pruebas**: tasa de resolución sin humano, motivos de traspaso, preguntas sin respuesta y evaluaciones automáticas con preguntas de prueba por empresa.
-- **Un CLI y un panel web** para que cada empresa gestione todo sin tocar código.
+- **A knowledge base per tenant** (RAG on Postgres + pgvector), isolated per business from day one. Load it from Markdown, text, PDF, Word or web pages.
+- **Tools**: the agent calls the business API live (orders, stock, bookings) when a question needs it.
+- **Messages the way people write them**: it waits for the customer to finish a burst of messages and answers them together; it understands voice notes (transcription) and images.
+- **Learning from chats**: when a conversation is resolved, Replyline proposes FAQs from what your human agents answered. Nothing enters the knowledge base until a person approves it, from the CLI or the web panel.
+- **Handoff to a human**: when it does not know, when the customer asks for a person or when the topic is sensitive, it leaves an internal note with the reason and hands the conversation to your agents in Chatwoot.
+- **Any language**: the agent answers in the customer's language, and each tenant picks the full-text search language of its knowledge base.
+- **Metrics and evals**: resolution rate without a human, handoff reasons, unanswered questions, and automated evals with test questions per tenant.
+- **Post-quantum encryption of stored secrets**: Chatwoot bot tokens, webhook secrets and tool headers are encrypted with hybrid ML-KEM-1024 + X25519 and AES-256-GCM.
+- **A CLI and a web panel**, so each business manages everything without touching code.
 
-Licencia: Apache 2.0.
+License: Apache 2.0.
 
-## Cómo encaja
+## How it fits
 
 ```
-WhatsApp / Instagram / Messenger
+WhatsApp / Instagram / Messenger / ...
             │
-         Chatwoot  ──(webhook del Agent Bot)──►  Replyline  ──►  Postgres + pgvector
-            ▲                                    │    │          (conocimiento, chats, FAQs, métricas)
-            └──────── respuesta / paso a humano ─┘    └──► API de la empresa (herramientas)
-                                                 ▲
-                               replyline (CLI) y panel web — los usa la empresa
+         Chatwoot  ──(Agent Bot webhook)──►  Replyline  ──►  Postgres + pgvector
+            ▲                                │    │          (knowledge, chats, FAQs, metrics)
+            └──────── answer / handoff ──────┘    └──► Business API (tools)
+                                             ▲
+                           replyline (CLI) and web panel, used by the business
 ```
 
-Chatwoot ya unifica los canales (incluida la coexistencia de WhatsApp), así que Replyline no habla con Meta directamente: solo recibe los eventos de Chatwoot y responde por su API. Más detalle en [docs/arquitectura.md](docs/arquitectura.md).
+Chatwoot already unifies the channels (including WhatsApp coexistence), so Replyline never talks to Meta directly: it receives Chatwoot events and answers through its API. More in [docs/architecture.md](docs/architecture.md).
 
-## Empezar en 5 minutos
+## Get started in 5 minutes
 
-Requisitos: Node 22+, pnpm y Postgres 16 con pgvector (o Docker).
+Requirements: Node 26+, pnpm and Postgres 16+ with pgvector (or Docker).
 
 ```bash
-git clone <este-repo> replyline && cd replyline
+git clone https://github.com/Nikoxx99/replyline.git && cd replyline
 pnpm install
-cp .env.example .env            # pon tu OPENAI_API_KEY (o ANTHROPIC_API_KEY + embeddings de OpenAI)
-docker compose up -d db         # Postgres con pgvector
-pnpm replyline db migrar
+cp .env.example .env            # add your OPENAI_API_KEY (or ANTHROPIC_API_KEY + OpenAI embeddings)
+pnpm -s replyline secrets generate-key >> .env
+docker compose up -d db         # Postgres with pgvector
+pnpm replyline db migrate
 ```
 
-Crea tu empresa y carga conocimiento:
+Create your tenant and load its knowledge:
 
 ```bash
-pnpm replyline empresa crear mi-tienda -n "Mi Tienda" \
-  --chatwoot-url https://chat.mitienda.com --cuenta 1 --token-bot <TOKEN_DEL_AGENT_BOT> \
-  --instrucciones examples/instrucciones.md
+pnpm replyline tenant create my-shop -n "My Shop" \
+  --chatwoot-url https://chat.myshop.com --account 1 --bot-token <AGENT_BOT_TOKEN> \
+  --instructions examples/instructions.md --language english
 
-export REPLYLINE_TENANT=mi-tienda
-pnpm replyline kb importar examples/conocimiento      # .md .txt .pdf .docx .html
-pnpm replyline kb web https://mitienda.com/envios --paginas 20
-pnpm replyline kb buscar "cuánto cuesta el envío"
-pnpm replyline preguntar "¿Hacen envíos a Medellín?"
+export REPLYLINE_TENANT=my-shop
+pnpm replyline kb import examples/knowledge        # .md .txt .pdf .docx .html
+pnpm replyline kb crawl https://myshop.com/shipping --pages 20
+pnpm replyline kb search "how much is shipping"
+pnpm replyline ask "Do you ship to Chicago?"
 ```
 
-Arranca el servidor (webhooks y panel) y conéctalo a Chatwoot:
+Start the server (webhooks and panel) and connect it to Chatwoot:
 
 ```bash
 pnpm serve
-pnpm replyline empresa webhook mi-tienda --base-url https://bot.mitienda.com
+pnpm replyline tenant webhook my-shop --base-url https://bot.myshop.com
 ```
 
-En Chatwoot: **Configuración → Bots → Agregar bot**, pega esa URL como *Webhook URL*, copia el token del bot al comando `empresa editar mi-tienda --token-bot ...` y asigna el bot a las bandejas (WhatsApp, Instagram, Messenger). Para que también aprenda al resolver conversaciones, crea en **Integraciones → Webhooks** un webhook con la misma URL y el evento *Conversation Status Changed*.
+In Chatwoot: **Settings → Bots → Add bot**, paste that URL as the *Webhook URL*, copy the bot token into `tenant edit my-shop --bot-token ...` and assign the bot to your inboxes (WhatsApp, Instagram, Messenger). To learn when conversations are resolved too, create a webhook in **Integrations → Webhooks** with the same URL and the *Conversation Status Changed* event.
 
-Las conversaciones en estado **Pendiente** las atiende Replyline. Cuando pasa a humano, las cambia a **Abierta**. Un asesor puede devolverla al bot cambiándola otra vez a Pendiente.
+Replyline handles conversations in **Pending** status. When it hands off, it moves them to **Open**. An agent can give a conversation back to the bot by setting it to Pending again.
 
-Instalado como comando global (`pnpm build && pnpm link --global`), todo lo anterior es simplemente `replyline ...`.
+Installed as a global command (`pnpm build && pnpm link --global`), all of the above is just `replyline ...`.
 
-## Lo que hace con cada mensaje
+## What it does with each message
 
-- **Ráfagas.** La gente escribe «hola», «una pregunta», «¿cuánto vale el envío?» en tres mensajes. Replyline espera `BURST_SECONDS` (4 por defecto) desde el último y responde todo en un solo mensaje. Cada empresa lo ajusta con `empresa editar <slug> --espera-rafaga 6`; con `0` responde a cada mensaje.
-- **Notas de voz.** Las transcribe (OpenAI `gpt-4o-mini-transcribe` por defecto) y las trata como texto: `[Nota de voz] ...`.
-- **Imágenes.** El mismo modelo que responde las describe (comprobantes, fotos de producto, daños) y copia los datos útiles: `[Imagen] ...`. Si un adjunto no se puede leer, le pide al cliente que lo escriba.
-- **Herramientas.** Si la empresa definió herramientas, el agente las usa cuando la pregunta lo pide (p. ej. «¿dónde va mi pedido 4521?») y responde con lo que devuelve la API.
-- **Paso a humano** con categoría: `sin_informacion`, `pide_persona`, `reclamo`, `pago`, `molesto` u `otro`. La nota privada en Chatwoot dice la categoría y el motivo.
+- **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message.
+- **Voice notes.** They are transcribed (OpenAI `gpt-4o-mini-transcribe` by default) and treated as text: `[Voice note] ...`.
+- **Images.** The answering model describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
+- **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
+- **Handoff** with a category: `no_info`, `asked_for_human`, `complaint`, `payment`, `upset` or `other`. The private note in Chatwoot shows the category and the reason. The customer gets the tenant's `--handoff-message` if it has one; otherwise the model writes a short message in the customer's language.
 
-## Herramientas: consultar la API de la empresa
+## Languages
 
-Cada herramienta es una llamada HTTP con parámetros que el agente llena a partir de la conversación:
+The agent replies in the language the customer writes in. Two settings make each tenant fit its market:
+
+- `--language` (on `tenant create` or `tenant edit`) is the Postgres full-text search configuration for its knowledge base: `english`, `spanish`, `portuguese`, `french`, `german` and every other one your Postgres ships, or `simple` (the default), which works with any language but does not stem words. Changing it reindexes the tenant's knowledge.
+- `--handoff-message` fixes the text the customer sees when the conversation goes to a person.
+
+## Secrets and encryption
+
+Replyline stores three kinds of secrets in Postgres: the Chatwoot bot token, the webhook secret of each tenant, and the headers of each tool (usually API keys). All of them are encrypted at rest with the `pq1` scheme:
+
+- **ML-KEM-1024** (FIPS 203, the parameter set NSA's CNSA 2.0 requires) encapsulates a fresh key for every value, so data stolen today cannot be decrypted by a future quantum computer.
+- **X25519** with an ephemeral key is combined with it, so the data stays safe even if someone finds a break in the lattice problems behind ML-KEM. Both secrets go through **HKDF-SHA-512**, bound to the ciphertexts, the public keys and the column name.
+- **AES-256-GCM** encrypts the value; the column name is authenticated data, so a value copied to another column does not decrypt.
+
+Everything comes from `node:crypto` (OpenSSL 3.5), with no third-party crypto dependencies. That is why Replyline needs Node 26.
 
 ```bash
-pnpm replyline herramienta agregar consultar_pedido \
-  -d "Estado y número de guía de un pedido. Úsala cuando el cliente pregunte por su pedido y dé el número." \
-  --url "https://api.mitienda.com/pedidos/{numero}" \
-  --param "numero:string:Número del pedido" \
-  --encabezado "Authorization: Bearer <TOKEN>"
-
-pnpm replyline herramienta probar consultar_pedido --param numero=4521
-pnpm replyline herramienta importar examples/herramientas.json
+replyline secrets generate-key     # prints REPLYLINE_SECRET_KEY and its REPLYLINE_PUBLIC_KEY
+replyline secrets status           # whether a key is set and how many secrets are still in plain text
+replyline secrets encrypt          # encrypts values saved before encryption existed (db migrate does it too)
+replyline secrets rotate --old-key-file old.key   # re-encrypts everything with the current key
 ```
 
-En `GET`, los parámetros que no van en la URL se envían como query string; en `POST`, como JSON. La respuesta se recorta a 4.000 caracteres. Los encabezados se guardan en la base y el CLI los muestra enmascarados. Si la API falla o tarda más de `TOOL_TIMEOUT_MS`, el agente recibe el error y decide (normalmente, pedir el dato o pasar a humano).
+- `serve` refuses to start without `REPLYLINE_SECRET_KEY`. Keep the key in your secret manager: without it the stored secrets cannot be recovered.
+- A machine that only adds tenants and tools can hold `REPLYLINE_PUBLIC_KEY` instead: it can encrypt but never decrypt.
+- To rotate: generate a new key, put it in `REPLYLINE_SECRET_KEY`, pass the old one with `--old-key-file` (or `REPLYLINE_OLD_SECRET_KEY`) and run `secrets rotate`. It runs in one transaction. Keys never go on the command line, so they do not end up in your shell history.
+- Upgrading from 0.2: `db migrate` encrypts the existing plain-text values when the key is set; until then they keep working and the command warns you.
 
-## Panel web
+## Tools: calling the business API
+
+Each tool is an HTTP call with parameters the agent fills in from the conversation:
 
 ```bash
-pnpm replyline empresa panel mi-tienda --base-url https://bot.mitienda.com
+pnpm replyline tool add lookup_order \
+  -d "Status and tracking number of an order. Use it when the customer asks about their order and gives the number." \
+  --url "https://api.myshop.com/orders/{number}" \
+  --param "number:string:Order number" \
+  --header "Authorization: Bearer <TOKEN>"
+
+pnpm replyline tool test lookup_order --param number=4521
+pnpm replyline tool import examples/tools.json
 ```
 
-Imprime un enlace privado para la empresa. Al abrirlo queda una sesión de 30 días en ese navegador. Generar otro enlace invalida el anterior y cierra las sesiones abiertas. El panel tiene:
+With `GET`, parameters that are not in the URL go in the query string; with `POST`, as JSON. The response is cut to 4,000 characters. Headers are stored encrypted and the CLI shows them masked. When the API fails or takes longer than `TOOL_TIMEOUT_MS`, the agent gets the error and decides (usually, ask for the data or hand off).
 
-- **FAQs**: las aprendidas, para corregirlas y aprobarlas o rechazarlas una por una o en lote.
-- **Métricas**: conversaciones, resueltas sin humano, motivos de traspaso, documentos más usados y **preguntas sin respuesta**, que se pueden responder ahí mismo para que el agente las use desde ese momento.
-- **Pruebas**: el resultado de la última evaluación y un botón para correrla.
-
-## Pruebas del agente (evaluaciones)
-
-Preguntas de prueba por empresa con lo que se espera: que responda (y mencione ciertas palabras, sin mencionar otras, usando cierto documento) o que pase a humano.
+## Web panel
 
 ```bash
-pnpm replyline eval agregar "¿Cuánto cuesta el envío en la ciudad?" --debe-incluir "8.000" --fuente "Envíos y entregas"
-pnpm replyline eval agregar "Quiero poner una queja" --espera humano
-pnpm replyline eval importar examples/pruebas.json
-pnpm replyline eval correr --minimo 0.9     # código de salida 1 si pasan menos del 90 %
-pnpm replyline eval historial
+pnpm replyline tenant panel my-shop --base-url https://bot.myshop.com
 ```
 
-Úsalas antes de cambiar el modelo, las instrucciones o el conocimiento, o en el CI de la empresa.
+It prints a private link for the tenant. Opening it starts a 30-day session in that browser. Creating another link invalidates the previous one and closes open sessions. The panel has:
 
-## El CLI
+- **FAQs**: the learned ones, to fix and approve or reject one by one or in bulk.
+- **Metrics**: conversations, resolved without a human, handoff reasons, most used documents and **unanswered questions**, which you can answer right there so the agent uses the answer from then on.
+- **Evals**: the result of the last run and a button to run them.
 
-Todos los comandos aceptan `-e <empresa>` o usan `REPLYLINE_TENANT`. Casi todos tienen alias en inglés (`kb add`, `tool ls`, `eval run`, `faq approve`...) y `--json` para usarlos en scripts.
+## Evals
 
-| Comando | Qué hace |
+Test questions per tenant with what is expected: that the agent answers (mentioning certain words, avoiding others, using a given document) or that it hands off.
+
+```bash
+pnpm replyline eval add "How much is shipping within the city?" --must-include '$8' --source "Shipping and delivery"
+pnpm replyline eval add "I want to file a complaint" --expect handoff
+pnpm replyline eval import examples/evals.json
+pnpm replyline eval run --min 0.9     # exit code 1 when fewer than 90% pass
+pnpm replyline eval history
+```
+
+Run them before changing the model, the instructions or the knowledge, or in the business's CI.
+
+## The CLI
+
+Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Most have `--json` for scripts.
+
+| Command | What it does |
 |---|---|
-| `db migrar` | Crea o actualiza las tablas |
-| `empresa crear <slug> -n <nombre>` | Nueva empresa con su conocimiento aparte |
-| `empresa editar <slug>` | Cambia Chatwoot, token, instrucciones, `--espera-rafaga` o `--mensaje-traspaso` |
-| `empresa listar` | Lista empresas |
-| `empresa webhook <slug>` | Muestra la URL para pegar en Chatwoot |
-| `empresa panel <slug>` | Crea un enlace privado al panel web |
-| `kb agregar [archivo o URL] [--texto] [-t] [--etiquetas]` | Agrega un documento: `.md` `.txt` `.pdf` `.docx` `.html`, una página web o texto directo |
-| `kb importar <carpeta>` | Agrega o actualiza todos los archivos soportados de una carpeta; volver a importar no duplica |
-| `kb web <url> [--paginas N]` | Agrega una página y, con `--paginas`, recorre el sitio sin salir del dominio |
-| `kb refrescar` | Vuelve a descargar las páginas web y actualiza las que cambiaron |
-| `kb listar [--etiqueta] [--origen]` | Lista documentos con versión y etiquetas |
-| `kb ver <id>` | Muestra un documento (sirven los primeros 8 caracteres del id) |
-| `kb editar <id>` | Lo abre en tu `$EDITOR`, o cámbialo con `--texto`, `--archivo`, `-t`, `--etiquetas` |
-| `kb activar / desactivar <id>` | Deja de usar un documento sin borrarlo |
-| `kb borrar <id>` | Lo borra (pide confirmación, o `--si`) |
-| `kb buscar <consulta>` | Muestra lo que encontraría el agente |
-| `kb exportar <carpeta>` | Guarda todo como `.md`, útil para respaldos o para versionarlo en git |
-| `herramienta agregar <nombre> -d --url [--metodo] [--param] [--encabezado]` | Crea o reemplaza una consulta a la API de la empresa |
-| `herramienta importar <archivo.json>` | Crea varias desde un JSON |
-| `herramienta listar / ver / probar / activar / desactivar / borrar` | Gestiona las herramientas |
-| `faq pendientes [--estado]` | FAQs aprendidas que esperan revisión |
-| `faq aprobar <id> [--pregunta] [--respuesta]` | La corrige si hace falta y la pasa al conocimiento |
-| `faq rechazar <id>` | La descarta |
-| `faq aprender <conversación> [--desde-chatwoot]` | Propone FAQs de una conversación concreta |
-| `eval agregar / importar / exportar / listar / borrar` | Gestiona las preguntas de prueba |
-| `eval correr [--minimo 0.9]` | Corre las pruebas y guarda el resultado |
-| `eval historial` | Resultados de las últimas corridas |
-| `metricas [--dias 30]` | Resolución sin humano, motivos de traspaso y preguntas sin respuesta |
-| `preguntar <texto>` | Prueba al agente desde la terminal, con sus fuentes y herramientas |
-| `servir [-p puerto]` | Arranca el receptor de webhooks y el panel web |
+| `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
+| `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
+| `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
+| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds` or `--handoff-message` |
+| `tenant list` | Lists tenants |
+| `tenant webhook <slug>` | Prints the URL to paste in Chatwoot |
+| `tenant panel <slug>` | Creates a private link to the web panel |
+| `kb add [file or URL] [--text] [--title] [--tags]` | Adds a document: `.md` `.txt` `.pdf` `.docx` `.html`, a web page or text |
+| `kb import <folder>` | Adds or updates every supported file in a folder; importing again never duplicates |
+| `kb crawl <url> [--pages N]` | Adds a page and, with `--pages`, follows links without leaving the site |
+| `kb refresh` | Downloads the web pages again and updates the ones that changed |
+| `kb list [--tag] [--source]` | Lists documents with version and tags |
+| `kb show <id>` | Shows a document (the first 8 characters of the id are enough) |
+| `kb edit <id>` | Opens it in your `$EDITOR`, or change it with `--text`, `--file`, `--title`, `--tags` |
+| `kb enable / disable <id>` | Stops using a document without deleting it |
+| `kb rm <id>` | Deletes it (asks first, or `--yes`) |
+| `kb search <query>` | Shows what the agent would find |
+| `kb export <folder>` | Saves everything as `.md`, for backups or to version it in git |
+| `tool add <name> -d --url [--method] [--param] [--header]` | Creates or replaces a call to the business API |
+| `tool import <file.json>` | Creates several from a JSON file |
+| `tool list / show / test / enable / disable / rm` | Manages tools |
+| `faq pending [--status]` | Learned FAQs waiting for review |
+| `faq approve <id> [--question] [--answer]` | Fixes it if needed and adds it to the knowledge base |
+| `faq reject <id>` | Discards it |
+| `faq learn <conversation> [--from-chatwoot]` | Proposes FAQs from one conversation |
+| `eval add / import / export / list / rm` | Manages test questions |
+| `eval run [--min 0.9]` | Runs the evals and stores the result |
+| `eval history` | Results of the latest runs |
+| `metrics [--days 30]` | Resolution without a human, handoff reasons and unanswered questions |
+| `ask <text>` | Asks the agent from the terminal, with its sources and tools |
+| `serve [-p port]` | Starts the webhook receiver and the web panel |
 
-Un flujo típico de la empresa: exportar → editar los `.md` en git → volver a importar (actualiza los mismos documentos); una vez al día, revisar las FAQs pendientes y las preguntas sin respuesta en el panel; y antes de cada cambio grande, `eval correr`.
+A typical routine: export → edit the `.md` files in git → import again (it updates the same documents); once a day, review pending FAQs and unanswered questions in the panel; and before every big change, `eval run`.
 
-## Modelos
+## Models
 
-Usa el [AI SDK](https://ai-sdk.dev) (Apache 2.0), así que el proveedor se cambia en `.env`:
+Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is a setting in `.env`:
 
-- **OpenAI** para respuestas, embeddings y notas de voz (por defecto).
-- **Anthropic** para respuestas (`LLM_PROVIDER=anthropic`), con embeddings y transcripción de OpenAI.
-- **Modelos locales** (Ollama, vLLM, LiteLLM) con `OPENAI_BASE_URL`.
-- **fake**: sin llaves, para pruebas. Es un modelo determinista que pasa por el mismo camino que los reales, herramientas incluidas.
+- **OpenAI** for answers, embeddings and voice notes (default).
+- **Anthropic** for answers (`LLM_PROVIDER=anthropic`), with OpenAI embeddings and transcription.
+- **Local models** (Ollama, vLLM, LiteLLM) through `OPENAI_BASE_URL`.
+- **fake**: no keys, for tests. A deterministic model that goes through the same path as the real ones, tools included.
 
-`EMBEDDING_DIM` debe coincidir con el modelo de embeddings y queda fijo al crear las tablas. Para describir imágenes, el modelo que responde debe aceptarlas (`gpt-5-mini` y los modelos de Claude lo hacen); si no, pon `IMAGES=false`.
+`EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-5-mini` and the Claude models do); otherwise set `IMAGES=false`.
 
-## Pruebas
+## Tests
 
 ```bash
 DATABASE_URL=postgres://replyline:replyline@localhost:5432/replyline_test pnpm test
 ```
 
-Corre todo con modelos falsos, Postgres real y un servidor falso que hace de Chatwoot, de API de la empresa y de sitio web: carga de Markdown, Word, PDF y web sin duplicados; respuesta, paso a humano y webhooks repetidos; herramientas; ráfagas; notas de voz e imágenes; aprendizaje de una FAQ y su aprobación desde el panel; evaluaciones y métricas. El CI de GitHub corre lo mismo en cada PR.
+Runs everything with fake models, a real Postgres and a fake server that plays Chatwoot, the business API and a website: loading Markdown, Word, PDF and web pages without duplicates; per-tenant search language; answers, handoffs and repeated webhooks; tools; bursts; voice notes and images; learning a FAQ and approving it in the panel; evals and metrics; and encryption (encrypted columns, plain-text migration, key rotation, wrong keys). GitHub CI runs the same on every PR.
 
-## Hoja de ruta
+## Roadmap
 
-Hecho en v0.2:
+Done in v0.3:
 
-- [x] Agrupar mensajes seguidos del cliente antes de responder (la gente escribe en ráfagas).
-- [x] Herramientas del agente: consultar pedidos o inventario por API de la empresa.
-- [x] Imágenes y notas de voz (transcripción) desde WhatsApp.
-- [x] Panel web sencillo para revisar FAQs, además del CLI.
-- [x] Métricas: tasa de resolución sin humano, motivos de traspaso, preguntas sin respuesta.
-- [x] Evaluaciones automáticas con preguntas de prueba por empresa.
-- [x] Ingesta de PDF, Word y páginas web.
+- [x] Post-quantum encryption of Chatwoot tokens, webhook secrets and tool headers, with key rotation.
+- [x] Everything in English, the agent answers in the customer's language, and a search language per tenant.
 
-Siguiente:
+Done in v0.2:
 
-- [ ] Cifrar en la base los tokens de Chatwoot y los encabezados de las herramientas.
-- [ ] Refrescar las páginas web de forma programada, no solo con `kb refrescar`.
-- [ ] OCR para PDF escaneados.
-- [ ] Herramientas que modifican datos (agendar, crear pedidos) con confirmación del cliente.
+- [x] Group consecutive customer messages before answering (people write in bursts).
+- [x] Agent tools: look up orders or stock through the business API.
+- [x] Images and voice notes (transcription) from WhatsApp.
+- [x] A simple web panel to review FAQs, besides the CLI.
+- [x] Metrics: resolution rate without a human, handoff reasons, unanswered questions.
+- [x] Automated evals with test questions per tenant.
+- [x] PDF, Word and web page ingest.
 
-## Contribuir
+Next:
 
-Issues y pull requests son bienvenidos. Antes de enviar cambios: `pnpm typecheck && pnpm test`.
+- [ ] Scheduled refresh of web pages, not only with `kb refresh`.
+- [ ] OCR for scanned PDFs.
+- [ ] Tools that change data (bookings, new orders) with customer confirmation.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending changes: `pnpm typecheck && pnpm test`.

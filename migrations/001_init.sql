@@ -1,31 +1,31 @@
--- Replyline: esquema inicial.
--- {{EMBEDDING_DIM}} se reemplaza al migrar con el valor de EMBEDDING_DIM (por defecto 1536).
+-- Replyline: initial schema.
+-- {{EMBEDDING_DIM}} is replaced at migration time with EMBEDDING_DIM (1536 by default).
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- Una fila por empresa (tenant). Todo lo demás cuelga de aquí.
+-- One row per business (tenant). Everything else hangs from here.
 CREATE TABLE IF NOT EXISTS tenants (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   slug             text NOT NULL UNIQUE,
   name             text NOT NULL,
   chatwoot_url     text,
   chatwoot_account_id integer,
-  chatwoot_bot_token text,          -- token del Agent Bot en Chatwoot
+  chatwoot_bot_token text,          -- Chatwoot Agent Bot token (encrypted since 003)
   webhook_secret   text NOT NULL DEFAULT encode(gen_random_bytes(18), 'hex'),
-  system_prompt    text,            -- personalidad e instrucciones propias de la empresa
+  system_prompt    text,            -- the business's own personality and instructions
   settings         jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at       timestamptz NOT NULL DEFAULT now()
 );
 
--- Documentos de conocimiento: lo que se carga, se edita y se borra desde el CLI.
+-- Knowledge documents: what is loaded, edited and deleted from the CLI.
 CREATE TABLE IF NOT EXISTS documents (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   title       text NOT NULL,
   content     text NOT NULL,
-  source      text NOT NULL DEFAULT 'manual',   -- manual | file | faq
-  source_ref  text,                             -- ruta del archivo o id de la FAQ
+  source      text NOT NULL DEFAULT 'manual',   -- manual | file | web | faq
+  source_ref  text,                             -- file path, URL or FAQ id
   tags        text[] NOT NULL DEFAULT '{}',
   active      boolean NOT NULL DEFAULT true,
   version     integer NOT NULL DEFAULT 1,
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 CREATE INDEX IF NOT EXISTS documents_tenant_idx ON documents(tenant_id);
 
--- Fragmentos con su vector. Se regeneran cada vez que cambia el documento.
+-- Chunks with their vector. Regenerated every time the document changes.
 CREATE TABLE IF NOT EXISTS chunks (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS chunks_tenant_idx ON chunks(tenant_id);
 CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_tsv_idx ON chunks USING gin (tsv);
 
--- Copia local de las conversaciones de Chatwoot, para responder con contexto y aprender.
+-- Local copy of Chatwoot conversations, to answer with context and to learn.
 CREATE TABLE IF NOT EXISTS messages (
   id                bigserial PRIMARY KEY,
   tenant_id         uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_conv_idx ON messages(tenant_id, conversation_id, created_at);
 
--- Preguntas frecuentes aprendidas de los chats. Esperan aprobación humana antes de entrar al RAG.
+-- FAQs learned from chats. They wait for human approval before entering the knowledge base.
 CREATE TABLE IF NOT EXISTS learned_faqs (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id       uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -76,12 +76,12 @@ CREATE TABLE IF NOT EXISTS learned_faqs (
 );
 CREATE INDEX IF NOT EXISTS learned_faqs_status_idx ON learned_faqs(tenant_id, status);
 
--- Registro de lo que hizo el agente: útil para auditar y medir.
+-- Log of what the agent did: for auditing and metrics.
 CREATE TABLE IF NOT EXISTS agent_events (
   id              bigserial PRIMARY KEY,
   tenant_id       uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   conversation_id integer,
-  kind            text NOT NULL,     -- answered | handoff | learned | error
+  kind            text NOT NULL,     -- answered | handoff | resolved | media | learned | error
   detail          jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at      timestamptz NOT NULL DEFAULT now()
 );

@@ -1,5 +1,5 @@
-// Modelo falso y determinista (LLM_PROVIDER=fake): permite probar todo el flujo sin llaves,
-// incluidas las herramientas, porque pasa por el mismo generateText que los modelos reales.
+// Deterministic fake model (LLM_PROVIDER=fake): lets the whole flow run without API keys,
+// tools included, because it goes through the same generateText call as real models.
 import type {
   LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4Content, LanguageModelV4GenerateResult,
 } from "@ai-sdk/provider";
@@ -25,37 +25,37 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   const last = options.prompt.at(-1);
   const say = (text: string): LanguageModelV4Content[] => [{ type: "text", text }];
 
-  if (system.includes("EXTRAER_FAQ")) {
-    // Empareja cada respuesta de un asesor con el último mensaje del cliente antes de ella.
+  if (system.includes("EXTRACT_FAQ")) {
+    // Pairs every agent reply with the customer's last message before it.
     const lines = textOf(last?.content).split("\n");
     const pairs: { question: string; answer: string }[] = [];
     lines.forEach((l, i) => {
-      if (!l.startsWith("Asesor: ")) return;
-      const q = lines.slice(0, i).reverse().find((x) => x.startsWith("Cliente: "));
-      if (q) pairs.push({ question: q.slice(9), answer: l.slice(8) });
+      if (!l.startsWith("Agent: ")) return;
+      const q = lines.slice(0, i).reverse().find((x) => x.startsWith("Customer: "));
+      if (q) pairs.push({ question: q.slice(10), answer: l.slice(7) });
     });
     return say(JSON.stringify(pairs));
   }
 
-  if (system.includes("DESCRIBIR_IMAGEN")) {
+  if (system.includes("DESCRIBE_IMAGE")) {
     const file = (Array.isArray(last?.content) ? last.content : []).find((p: any) => p.type === "file") as any;
-    return say(`Imagen (${file?.mediaType ?? "desconocida"}): ${fileText(file).slice(0, 200)}`);
+    return say(`Image (${file?.mediaType ?? "unknown"}): ${fileText(file).slice(0, 200)}`);
   }
 
-  // Después de usar una herramienta, responde con lo que devolvió.
+  // After using a tool, answer with what it returned.
   if (last?.role === "tool") {
     const r = last.content.find((p: any) => p.type === "tool-result") as any;
     const out = r?.output?.value ?? r?.output;
-    return say(`Según el sistema: ${typeof out === "string" ? out : JSON.stringify(out)}`.slice(0, 600));
+    return say(`According to our system: ${typeof out === "string" ? out : JSON.stringify(out)}`.slice(0, 600));
   }
 
   const question = textOf(last?.content);
   const q = norm(question);
 
-  // Usa una herramienta si alguna palabra de su nombre aparece en la pregunta (p. ej. consultar_pedido ↔ "pedido").
+  // Uses a tool when a word of its name shows up in the question (e.g. get_order ↔ "order").
   for (const t of options.tools ?? []) {
     if (t.type !== "function") continue;
-    const words = t.name.split("_").filter((w) => w.length >= 5);
+    const words = t.name.split("_").filter((w) => w.length >= 4 && !["check", "lookup"].includes(w));
     if (!words.some((w) => q.includes(norm(w)))) continue;
     const props = Object.entries((t.inputSchema as any)?.properties ?? {}) as [string, any][];
     const number = question.match(/\d[\d-]*/)?.[0];
@@ -67,16 +67,16 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
     return [{ type: "tool-call", toolCallId: `fake-${Date.now()}`, toolName: t.name, input: JSON.stringify(input) }];
   }
 
-  if (/no se pudo procesar|que no puedo ver/.test(q)) return say("No pude abrir lo que enviaste. ¿Me lo escribes, por favor?");
-  if (/queja|reclamo|humano|persona|devolver|devoluci/.test(q)) return say("TRANSFERIR: [reclamo] el cliente necesita a una persona");
-  const ctx = system.split("### Contexto")[1]?.split("###")[0]?.trim() ?? "";
-  // Sin ninguna palabra importante de la pregunta en el contexto, no sabe la respuesta.
-  const words = q.match(/[a-z0-9ñ]{5,}/g) ?? [];
-  if (!ctx || ctx.startsWith("(sin resultados)") || !words.some((w) => norm(ctx).includes(w))) {
-    return say("TRANSFERIR: [sin_informacion] no encontré información para responder");
+  if (/could not be processed|that i cannot see/.test(q)) return say("I couldn't open what you sent. Could you type it, please?");
+  if (/complain|human|person|refund|return/.test(q)) return say("HANDOFF: [complaint] the customer needs a person");
+  const ctx = system.split("### Context")[1]?.split("###")[0]?.trim() ?? "";
+  // When no important word of the question appears in the context, it does not know the answer.
+  const words = q.match(/[a-z0-9]{5,}/g) ?? [];
+  if (!ctx || ctx.startsWith("(no results)") || !words.some((w) => norm(ctx).includes(w))) {
+    return say("HANDOFF: [no_info] I found no information to answer");
   }
   const first = ctx.split(/\n\n/)[0].replace(/^\[\d+\][^\n]*\n/, "");
-  return say(`Según nuestra información: ${first.slice(0, 400)}`);
+  return say(`From our information: ${first.slice(0, 400)}`);
 }
 
 export function createFakeModel(): LanguageModelV4 {
@@ -99,7 +99,7 @@ export function createFakeModel(): LanguageModelV4 {
       };
     },
     async doStream() {
-      throw new Error("El modelo de prueba no hace streaming.");
+      throw new Error("The fake model does not stream.");
     },
   };
 }
