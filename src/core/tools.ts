@@ -6,7 +6,28 @@ import { query } from "./db.js";
 import { config } from "./config.js";
 import { decryptSecret, encryptSecret, hasKey, sealed } from "./secrets.js";
 
-export type ToolParam = { name: string; type: "string" | "number" | "boolean"; description: string; required: boolean };
+/**
+ * A tool parameter. With `from`, the server fills it from the conversation (e.g. the customer's phone)
+ * and the model never sees or chooses it: a customer cannot ask for someone else's data.
+ */
+export type ToolParam = {
+  name: string; type: "string" | "number" | "boolean"; description: string; required: boolean; from?: ToolSource;
+};
+
+export const TOOL_SOURCES = [
+  "conversation.id", "conversation.channel", "contact.id", "contact.name", "contact.email", "contact.phone",
+] as const;
+export type ToolSource = (typeof TOOL_SOURCES)[number];
+export type ToolContext = Partial<Record<ToolSource, string>>;
+
+/** "phone=contact.phone" → [name, source]. */
+export function parseBinding(spec: string): [string, ToolSource] {
+  const [name, source] = spec.split("=").map((x) => x.trim());
+  if (!name || !(TOOL_SOURCES as readonly string[]).includes(source)) {
+    throw new Error(`Invalid binding "${spec}": use name=source, where source is one of ${TOOL_SOURCES.join(", ")}.`);
+  }
+  return [name, source as ToolSource];
+}
 
 export type AgentTool = {
   id: string; name: string; description: string; method: "GET" | "POST"; url: string;
@@ -61,6 +82,9 @@ function validate(input: ToolInput) {
   for (const m of input.url.matchAll(/\{(\w+)\}/g)) {
     if (!input.parameters?.some((p) => p.name === m[1])) throw new Error(`The URL uses {${m[1]}} but there is no parameter with that name.`);
   }
+  for (const p of input.parameters ?? []) {
+    if (p.from && !(TOOL_SOURCES as readonly string[]).includes(p.from)) throw new Error(`Parameter ${p.name}: unknown source "${p.from}".`);
+  }
 }
 
 export async function addTool(tenantId: string, input: ToolInput): Promise<AgentTool> {
@@ -103,49 +127,95 @@ export async function deleteTool(tenantId: string, name: string) {
 export const maskHeaders = (h: Record<string, string>) =>
   Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v.length > 6 ? `${v.slice(0, 3)}…` : "…"]));
 
-/** Calls the business's API. Never throws: the agent gets the error as text and decides what to do. */
-export async function runTool(t: AgentTool, args: Record<string, unknown>): Promise<string> {
+const MAX_REDIRECTS = 3;
+
+/**
+ * Calls the business's API. Never throws: the agent gets the error as text and decides what to do.
+ * Server-bound parameters come from `ctx` and override whatever the model sent.
+ */
+export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx: ToolContext = {}): Promise<string> {
+  const args: Record<string, unknown> = { ...input };
   for (const p of t.parameters) {
-    if (p.required && (args[p.name] === undefined || args[p.name] === "")) return `Error: missing parameter ${p.name}.`;
+    if (p.from) args[p.name] = ctx[p.from] || undefined;
+  }
+  for (const p of t.parameters) {
+    if (p.required && (args[p.name] === undefined || args[p.name] === "")) {
+      return p.from ? `Error: ${p.from} is not known in this conversation.` : `Error: missing parameter ${p.name}.`;
+    }
   }
   const inUrl = new Set<string>();
+  let badPath = "";
   const url = new URL(t.url.replace(/\{(\w+)\}/g, (_, k) => {
     inUrl.add(k);
-    return encodeURIComponent(String(args[k] ?? ""));
+    const v = String(args[k] ?? "").trim();
+    // "..", "." or an empty value would move the call to another path of the API, with the business's key.
+    if (v === "" || v === "." || v === "..") badPath = k;
+    return encodeURIComponent(v);
   }));
+  if (badPath) return `Error: invalid value for ${badPath}.`;
   const rest = Object.fromEntries(Object.entries(args).filter(([k, v]) => !inUrl.has(k) && v !== undefined && v !== null));
   if (t.method === "GET") for (const [k, v] of Object.entries(rest)) url.searchParams.set(k, String(v));
 
   try {
-    const res = await fetch(url, {
-      method: t.method,
-      headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.5", ...(t.method === "POST" ? { "Content-Type": "application/json" } : {}), ...t.headers },
-      body: t.method === "POST" ? JSON.stringify(rest) : undefined,
-      signal: AbortSignal.timeout(config.toolTimeoutMs),
-      redirect: "follow",
-    });
-    const body = (await res.text()).slice(0, MAX_RESULT_CHARS);
-    if (res.status === 404) return `Not found (404). ${body}`.trim();
-    if (!res.ok) return `Error: the API returned ${res.status}. ${body.slice(0, 300)}`.trim();
-    return body || "(empty response)";
+    let target = url;
+    let res: Response;
+    for (let hops = 0; ; hops++) {
+      res = await fetch(target, {
+        method: t.method,
+        headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.5", ...(t.method === "POST" ? { "Content-Type": "application/json" } : {}), ...t.headers },
+        body: t.method === "POST" ? JSON.stringify(rest) : undefined,
+        signal: AbortSignal.timeout(config.toolTimeoutMs),
+        // Redirects are followed by hand and only on the same origin: the headers carry the business's keys.
+        redirect: "manual",
+      });
+      const location = res.headers.get("location");
+      if (res.status < 300 || res.status >= 400 || !location) break;
+      const next = new URL(location, target);
+      if (next.origin !== url.origin) return `Error: the API redirected to another site (${next.origin}); not followed.`;
+      if (hops >= MAX_REDIRECTS) return "Error: too many redirects.";
+      target = next;
+    }
+    const body = await readCapped(res, MAX_RESULT_CHARS * 4);
+    const text = body.slice(0, MAX_RESULT_CHARS);
+    if (res.status === 404) return `Not found (404). ${text}`.trim();
+    if (!res.ok) return `Error: the API returned ${res.status}. ${text.slice(0, 300)}`.trim();
+    return text || "(empty response)";
   } catch (e: any) {
     return `Error: could not reach the API (${e?.name === "TimeoutError" ? "timed out" : e?.message ?? e}).`;
   }
 }
 
+/** Reads at most `max` bytes of a response, so a huge reply never fills memory. */
+async function readCapped(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (size < max) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader.cancel().catch(() => {});
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, max));
+}
+
 /** Turns the tenant's active tools into AI SDK tools. */
-export function toToolSet(tools: AgentTool[]): ToolSet {
+export function toToolSet(tools: AgentTool[], ctx: ToolContext = {}): ToolSet {
   const set: ToolSet = {};
   for (const t of tools) {
+    // Server-bound parameters are not offered to the model at all.
+    const visible = t.parameters.filter((p) => !p.from);
     set[t.name] = tool({
       description: t.description,
       inputSchema: jsonSchema<Record<string, unknown>>({
         type: "object",
-        properties: Object.fromEntries(t.parameters.map((p) => [p.name, { type: p.type, description: p.description }])),
-        required: t.parameters.filter((p) => p.required).map((p) => p.name),
+        properties: Object.fromEntries(visible.map((p) => [p.name, { type: p.type, description: p.description }])),
+        required: visible.filter((p) => p.required).map((p) => p.name),
         additionalProperties: false,
       }),
-      execute: (input: Record<string, unknown>) => runTool(t, input),
+      execute: (input: Record<string, unknown>) => runTool(t, input, ctx),
     });
   }
   return set;
