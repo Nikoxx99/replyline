@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test test/unit.test.ts test/flows.test.ts test/e2e.test.ts test/channels.test.ts",
     "test:unit": "tsx --test test/unit.test.ts test/flows.test.ts",
-    "bench": "tsx scripts/bench.ts"
+    "bench": "tsx scripts/bench.ts",
+    "smoke": "node scripts/smoke-bundle.mjs"
   },
   "keywords": [
     "chatbot",

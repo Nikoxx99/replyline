@@ -39,7 +39,9 @@ export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${con
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[]): Promise<string> {
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel()]);
-  const { text } = await generateText({ model, system, messages });
+  const { text } = await generateText({
+    model, system, messages, maxOutputTokens: config.maxOutputTokens, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
+  });
   return text.trim();
 }
 
@@ -51,6 +53,9 @@ export async function respond(system: string, messages: ModelMessage[], tools: T
   const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel()]);
   const result = await generateText({
     model, system, messages,
+    maxOutputTokens: config.maxOutputTokens,
+    // A hung provider must not hold the conversation: the turn fails and is retried.
+    abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
     ...(hasTools ? { tools, stopWhen: isStepCount(config.maxToolSteps) } : {}),
   });
   const trace: ToolTrace[] = [];

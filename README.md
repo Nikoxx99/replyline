@@ -7,7 +7,7 @@
 
 Open-source engine for AI agents and menu chatbots that answer your customers on any messaging channel, and hand the rest to your people. Chatwoot is built in from day one, so WhatsApp, Instagram, Messenger, Telegram, email and the web widget work out of the box; any other app plugs in through a small HTTP API.
 
-Use it as an **AI agent** (any model through the [AI SDK](https://ai-sdk.dev)), as a **menu chatbot** ("1. Track my order, 2. Talk to sales"), or both in the same conversation. It is small (one Node process and Postgres, no Redis), CLI-first and JSON in and out, so people and AI assistants can change it with the same commands.
+Use it as an **AI agent** (any model through the [AI SDK](https://ai-sdk.dev)), as a **menu chatbot** ("1. Track my order, 2. Talk to sales"), or both in the same conversation. It is small: one Node process and Postgres (no Redis, no queue), a 54 MB Docker image with no runtime dependencies that starts in about 90 ms and idles at 60-75 MB of RAM, where typical bot platforms ship 350 MB to 1.5 GB images ([numbers](docs/performance.md)). It is CLI-first and JSON in and out, so people and AI assistants change it with the same commands.
 
 - **Menu flows**: declarative JSON with menus, questions with validation, API calls, branches, Chatwoot actions, AI and human handoffs. Native buttons where the channel has them, numbered lists everywhere else. A published JSON Schema and `flow test` let an AI write and check flows on its own.
 - **An AI agent with a knowledge base per tenant** (RAG on Postgres + pgvector). Load it from Markdown, text, PDF, Word or web pages.
