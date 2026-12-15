@@ -1,7 +1,7 @@
 // Maintenance of the secrets stored in the database: encrypt values saved in plain text and rotate the key.
 import { pool, query } from "./db.js";
 import { currentPrivateKey, decryptSecret, encryptSecret, isEncrypted, parsePrivateKey } from "./secrets.js";
-import { FIELD_BOT_TOKEN, FIELD_WEBHOOK_SECRET } from "./tenants.js";
+import { FIELD_BOT_TOKEN, FIELD_HMAC_SECRET, FIELD_WEBHOOK_SECRET } from "./tenants.js";
 import { FIELD_TOOL_HEADERS } from "./tools.js";
 
 export type SecretReport = { tenantFields: number; tools: number };
@@ -22,8 +22,8 @@ export async function reencryptAll(oldKeys: string[] = []): Promise<SecretReport
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const tenants = await client.query<{ id: string; chatwoot_bot_token: string | null; webhook_secret: string }>(
-      "SELECT id, chatwoot_bot_token, webhook_secret FROM tenants FOR UPDATE",
+    const tenants = await client.query<{ id: string; chatwoot_bot_token: string | null; webhook_secret: string; chatwoot_hmac_secret: string | null }>(
+      "SELECT id, chatwoot_bot_token, webhook_secret, chatwoot_hmac_secret FROM tenants FOR UPDATE",
     );
     for (const t of tenants.rows) {
       if (needsWork(t.chatwoot_bot_token)) {
@@ -32,6 +32,10 @@ export async function reencryptAll(oldKeys: string[] = []): Promise<SecretReport
       }
       if (needsWork(t.webhook_secret)) {
         await client.query("UPDATE tenants SET webhook_secret=$2 WHERE id=$1", [t.id, redo(t.webhook_secret, FIELD_WEBHOOK_SECRET)]);
+        report.tenantFields++;
+      }
+      if (needsWork(t.chatwoot_hmac_secret)) {
+        await client.query("UPDATE tenants SET chatwoot_hmac_secret=$2 WHERE id=$1", [t.id, redo(t.chatwoot_hmac_secret!, FIELD_HMAC_SECRET)]);
         report.tenantFields++;
       }
     }
@@ -63,6 +67,7 @@ export async function countPlaintext(): Promise<number> {
   const { rows } = await query<{ n: number }>(
     `SELECT (SELECT count(*) FROM tenants WHERE chatwoot_bot_token IS NOT NULL AND chatwoot_bot_token NOT LIKE 'pq1:%')
           + (SELECT count(*) FROM tenants WHERE webhook_secret NOT LIKE 'pq1:%')
+          + (SELECT count(*) FROM tenants WHERE chatwoot_hmac_secret IS NOT NULL AND chatwoot_hmac_secret NOT LIKE 'pq1:%')
           + (SELECT count(*) FROM agent_tools WHERE headers_enc IS NULL) AS n`,
   );
   return Number(rows[0].n);

@@ -10,7 +10,7 @@ import { serve } from "@hono/node-server";
 import { closeDb, migrate } from "../core/db.js";
 import { config } from "../core/config.js";
 import {
-  resolveTenant, createTenant, updateTenant, updateSettings, listTenants, getTenant, rotatePanelToken, setSearchLanguage,
+  resolveTenant, createTenant, updateTenant, updateSettings, listTenants, getTenant, rotatePanelToken, setSearchLanguage, rotateApiKey,
 } from "../core/tenants.js";
 import {
   addDocument, updateDocument, deleteDocument, listDocuments, getDocument, search, upsertDocument,
@@ -20,19 +20,22 @@ import { saveMessage } from "../core/conversations.js";
 import { answer } from "../core/agent.js";
 import { loadFile, parseMarkdown, crawl, fetchPage, SUPPORTED_EXTENSIONS } from "../core/ingest.js";
 import {
-  addTool, listTools, getTool, deleteTool, setToolActive, runTool, parseParam, parseHeader, maskHeaders, type AgentTool, type ToolInput,
+  addTool, listTools, getTool, deleteTool, setToolActive, runTool, parseParam, parseHeader, parseBinding, maskHeaders, TOOL_SOURCES,
+  type AgentTool, type ToolInput, type ToolParam,
 } from "../core/tools.js";
 import { addCase, listCases, deleteCase, runEvals, listRuns, parseCasesFile, caseToFile } from "../core/evals.js";
 import { getMetrics, CATEGORY_LABELS, pct } from "../core/metrics.js";
 import { currentPrivateKey, formatPublicKey, generateKey, hasKey, parsePrivateKey } from "../core/secrets.js";
 import { countPlaintext, reencryptAll } from "../core/secret-store.js";
-import { createApp } from "../channels/webhook.js";
+import { createApp, runQueuedTurn } from "../channels/webhook.js";
+import { startTurnWorker } from "../core/jobs.js";
+import { registerFlowCommands } from "./flows.js";
 import { ChatwootClient } from "../channels/chatwoot.js";
 
 const program = new Command();
 program
   .name("replyline")
-  .description("Customer support agent for Chatwoot, with its own knowledge base per tenant.")
+  .description("AI agents and menu chatbots for any messaging channel, with Chatwoot built in.")
   .version("0.3.0")
   .option("-t, --tenant <slug>", "tenant to work on (or REPLYLINE_TENANT)");
 
@@ -44,12 +47,16 @@ const print = (json: boolean, data: unknown, human: () => void) => (json ? conso
 const baseUrl = (o: { baseUrl?: string }) => (o.baseUrl ?? config.publicUrl ?? `http://localhost:${config.port}`).replace(/\/$/, "");
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+const wantsJson = () => process.argv.includes("--json");
+
 function run(fn: (...args: any[]) => Promise<void>) {
   return async (...args: any[]) => {
     try {
       await fn(...args);
     } catch (e: any) {
-      console.error(`Error: ${e.message ?? e}`);
+      // With --json, errors are JSON too, so scripts and AI assistants can read them.
+      if (wantsJson()) console.error(JSON.stringify({ error: { message: String(e.message ?? e) } }));
+      else console.error(`Error: ${e.message ?? e}`);
       process.exitCode = 1;
     } finally {
       await closeDb().catch(() => {});
@@ -167,15 +174,38 @@ tn.command("edit <slug>")
   .option("--language <config>", "full-text search language; reindexes the knowledge")
   .option("--burst-seconds <seconds>", "seconds to wait for the customer to finish typing (0 = reply to every message)", Number)
   .option("--handoff-message <text>", "what the agent tells the customer when it hands the conversation to a person")
-  .action(run(async (slug, o) => {
+  .option("--handoff-team <id>", 'Chatwoot team that gets every handoff ("none" to clear)')
+  .option("--handoff-labels <labels>", 'labels added on every handoff, comma separated ("none" to clear)')
+  .option("--handoff-priority <p>", 'urgent | high | medium | low ("none" to clear)')
+  .option("--inboxes <ids>", 'only answer in these Chatwoot inbox ids, comma separated ("all" to clear)')
+  .option("--skip-labels <labels>", 'never answer conversations with these labels, comma separated ("none" to clear)')
+  .option("--no-human-takeover", "keep answering after a person replies in a Pending conversation")
+  .option("--human-takeover", "step aside when a person replies (the default)")
+  .option("--max-bot-turns <n>", "bot replies per conversation in 10 minutes before handing off (loop guard; default 15)", Number)
+  .action(run(async (slug, o, cmd) => {
     let t = await updateTenant(slug, {
       name: o.name, chatwoot_url: o.chatwootUrl, chatwoot_account_id: o.account, chatwoot_bot_token: o.botToken,
       system_prompt: o.instructions ? readFileSync(o.instructions, "utf8") : undefined,
     });
-    if (o.burstSeconds !== undefined || o.handoffMessage !== undefined) {
-      if (o.burstSeconds !== undefined && !(o.burstSeconds >= 0 && o.burstSeconds <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
-      t = await updateSettings(slug, { burst_seconds: o.burstSeconds, handoff_message: o.handoffMessage });
-    }
+    if (o.burstSeconds !== undefined && !(o.burstSeconds >= 0 && o.burstSeconds <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
+    if (o.handoffPriority && !["urgent", "high", "medium", "low", "none"].includes(o.handoffPriority)) throw new Error("--handoff-priority: urgent, high, medium, low or none.");
+    const clear = (v: string | undefined, none = "none") => (v === undefined ? undefined : v === none ? null : v);
+    const ids = (v: string | undefined, none: string) => {
+      const c = clear(v, none);
+      return c === undefined || c === null ? c : c.split(",").map((x) => Number(x.trim())).filter(Number.isFinite);
+    };
+    const settings: Record<string, unknown> = {
+      burst_seconds: o.burstSeconds, handoff_message: o.handoffMessage,
+      handoff_team_id: ids(o.handoffTeam, "none")?.[0] ?? (o.handoffTeam === "none" ? null : undefined),
+      handoff_labels: list(clear(o.handoffLabels) ?? undefined) ?? (o.handoffLabels === "none" ? null : undefined),
+      handoff_priority: clear(o.handoffPriority),
+      inboxes: ids(o.inboxes, "all"),
+      skip_labels: list(clear(o.skipLabels) ?? undefined) ?? (o.skipLabels === "none" ? null : undefined),
+      max_bot_turns: o.maxBotTurns,
+      // Only when the flag was typed: commander sets the default (true) otherwise.
+      human_takeover: cmd.getOptionValueSource("humanTakeover") === "cli" ? (o.humanTakeover ? null : false) : undefined,
+    };
+    if (Object.values(settings).some((v) => v !== undefined)) t = await updateSettings(slug, settings);
     if (o.language) t = await setSearchLanguage(slug, o.language);
     console.log(`Tenant "${t.name}" updated.`);
   }));
@@ -195,6 +225,15 @@ tn.command("webhook <slug>").description("prints the URL to paste into the Chatw
   .action(run(async (slug, o) => {
     const t = await getTenant(slug);
     console.log(`${baseUrl(o)}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`);
+  }));
+tn.command("api-key <slug>").description("creates the key for the HTTP API channel, so any app can talk to the agent (the previous key stops working)")
+  .option("--base-url <url>", "public URL of this server (or PUBLIC_URL)")
+  .action(run(async (slug, o) => {
+    const key = await rotateApiKey(slug);
+    console.log(`API key (shown once): ${key}\n`);
+    console.log(`curl -X POST ${baseUrl(o)}/v1/tenants/${slug}/messages \\
+  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\
+  -d '{"conversation_id": "user-42", "message": {"id": "m1", "text": "Hi!"}}'`);
   }));
 tn.command("panel <slug>").description("creates a private link to the web panel (the previous link stops working)")
   .option("--base-url <url>", "public URL of this server (or PUBLIC_URL)")
@@ -359,13 +398,20 @@ tl.command("add <name>").description("creates or replaces a tool")
   .option("--method <method>", "GET or POST", "GET")
   .option("--param <spec>", 'parameter "name:type:description" (type string|number|boolean; "name?" when optional). Repeatable', collect)
   .option("--header <spec>", 'header "Name: value", e.g. "Authorization: Bearer xyz" (stored encrypted). Repeatable', collect)
+  .option("--bind <name=source>", `fills a parameter from the conversation, hidden from the model (${TOOL_SOURCES.join(", ")}). Repeatable`, collect)
   .action(run(async (name, o) => {
     const t = await tenant();
     const method = String(o.method).toUpperCase();
     if (method !== "GET" && method !== "POST") throw new Error("The method must be GET or POST.");
+    const parameters: ToolParam[] = (o.param ?? []).map(parseParam);
+    for (const [pname, source] of (o.bind ?? []).map(parseBinding)) {
+      const p = parameters.find((x) => x.name === pname);
+      if (p) p.from = source;
+      else parameters.push({ name: pname, type: "string", description: pname, required: true, from: source });
+    }
     const tool = await addTool(t.id, {
       name, description: o.description, method, url: o.url,
-      parameters: (o.param ?? []).map(parseParam), headers: Object.fromEntries((o.header ?? []).map(parseHeader)),
+      parameters, headers: Object.fromEntries((o.header ?? []).map(parseHeader)),
     });
     console.log(`Tool ${tool.name} is ready. Try it with: replyline tool test ${tool.name}`);
   }));
@@ -380,6 +426,7 @@ tl.command("import <file>").description("creates or replaces tools from a JSON f
         url: it.url, headers: it.headers ?? {},
         parameters: (it.parameters ?? []).map((p: any) => typeof p === "string" ? parseParam(p) : {
           name: p.name, type: p.type ?? "string", description: p.description ?? p.name, required: p.required ?? true,
+          ...(p.from ? { from: p.from } : {}),
         }),
       };
       const r = await addTool(t.id, input);
@@ -403,7 +450,9 @@ tl.command("show <name>").option("--json").action(run(async (name, o) => {
   const safe = withMaskedHeaders(x);
   print(o.json, safe, () => {
     console.log(`${x.name}  ${x.method} ${x.url}${x.active ? "" : "  [disabled]"}\n${x.description}`);
-    for (const p of x.parameters) console.log(`  - ${p.name} (${p.type}${p.required ? "" : ", optional"}): ${p.description}`);
+    for (const p of x.parameters) {
+      console.log(`  - ${p.name} (${p.type}${p.required ? "" : ", optional"}${p.from ? `, from ${p.from}` : ""}): ${p.description}`);
+    }
     for (const [k, v] of Object.entries(safe.headers)) console.log(`  ${k}: ${v}`);
   });
 }));
@@ -592,7 +641,9 @@ program.command("ask <text...>").description("asks the agent from the terminal")
       if (r.sources.length) console.log(`\nSources: ${r.sources.map((s) => `${s.title} (${short(s.document_id)})`).join("; ")}`);
     });
   }));
-program.command("serve").description("starts the Chatwoot webhook receiver and the web panel")
+registerFlowCommands(program, { tenant, run, print, baseUrl, confirm });
+
+program.command("serve").description("starts the server: Chatwoot webhooks, the HTTP API channel, the web panel and the turn worker")
   .option("-p, --port <port>", "port", Number, config.port)
   .action(async (o) => {
     // Fail at startup, not on the first webhook: every tenant needs the key to read its secrets.
@@ -604,8 +655,24 @@ program.command("serve").description("starts the Chatwoot webhook receiver and t
       process.exit(1);
     }
     const app = createApp();
-    serve({ fetch: app.fetch, port: o.port });
+    const server = serve({ fetch: app.fetch, port: o.port });
+    // Picks up turns left behind by a crash, a deploy or a failure, and retries them.
+    const worker = startTurnWorker(runQueuedTurn);
     console.log(`Replyline listening on http://localhost:${o.port}`);
+
+    // Deploys send SIGTERM: stop taking work, let turns in progress finish, then close the database.
+    let closing = false;
+    const shutdown = async (signal: string) => {
+      if (closing) return;
+      closing = true;
+      console.log(`${signal}: finishing turns in progress...`);
+      server.close();
+      await worker.stop();
+      await closeDb().catch(() => {});
+      process.exit(0);
+    };
+    process.on("SIGTERM", () => void shutdown("SIGTERM"));
+    process.on("SIGINT", () => void shutdown("SIGINT"));
   });
 
 program.parseAsync();

@@ -12,22 +12,27 @@ export type Tenant = {
   chatwoot_account_id: number | null;
   chatwoot_bot_token: string | null;
   webhook_secret: string;
+  /** Chatwoot's signing secret for the bot webhook; when set, every webhook must carry a valid signature. */
+  chatwoot_hmac_secret: string | null;
   system_prompt: string | null;
   settings: Record<string, unknown>;
   panel_token_hash: string | null;
+  api_key_hash: string | null;
   search_language: string;
 };
 
 export const FIELD_BOT_TOKEN = "tenants.chatwoot_bot_token";
 export const FIELD_WEBHOOK_SECRET = "tenants.webhook_secret";
+export const FIELD_HMAC_SECRET = "tenants.chatwoot_hmac_secret";
 
 const fromRow = (row: Tenant): Tenant => hasKey()
   ? {
     ...row,
     chatwoot_bot_token: decryptOptional(row.chatwoot_bot_token, FIELD_BOT_TOKEN),
     webhook_secret: decryptSecret(row.webhook_secret, FIELD_WEBHOOK_SECRET),
+    chatwoot_hmac_secret: decryptOptional(row.chatwoot_hmac_secret ?? null, FIELD_HMAC_SECRET),
   }
-  : sealed({ ...row }, { chatwoot_bot_token: FIELD_BOT_TOKEN, webhook_secret: FIELD_WEBHOOK_SECRET });
+  : sealed({ ...row }, { chatwoot_bot_token: FIELD_BOT_TOKEN, webhook_secret: FIELD_WEBHOOK_SECRET, chatwoot_hmac_secret: FIELD_HMAC_SECRET });
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -36,6 +41,12 @@ export class TenantNotFoundError extends Error {}
 export async function getTenant(slug: string): Promise<Tenant> {
   const { rows } = await query<Tenant>("SELECT * FROM tenants WHERE slug = $1", [slug]);
   if (!rows[0]) throw new TenantNotFoundError(`Tenant "${slug}" does not exist. Create it with: replyline tenant create ${slug} --name "..."`);
+  return fromRow(rows[0]);
+}
+
+export async function getTenantById(id: string): Promise<Tenant> {
+  const { rows } = await query<Tenant>("SELECT * FROM tenants WHERE id = $1", [id]);
+  if (!rows[0]) throw new TenantNotFoundError(`Tenant ${id} does not exist.`);
   return fromRow(rows[0]);
 }
 
@@ -74,10 +85,12 @@ export async function createTenant(input: {
 
 export async function updateTenant(slug: string, patch: Partial<{
   name: string; chatwoot_url: string; chatwoot_account_id: number; chatwoot_bot_token: string; system_prompt: string;
+  chatwoot_hmac_secret: string | null;
 }>): Promise<Tenant> {
   const values: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
   if (typeof values.chatwoot_bot_token === "string") values.chatwoot_bot_token = encryptSecret(values.chatwoot_bot_token, FIELD_BOT_TOKEN);
-  const allowed = ["name", "chatwoot_url", "chatwoot_account_id", "chatwoot_bot_token", "system_prompt"];
+  if (typeof values.chatwoot_hmac_secret === "string") values.chatwoot_hmac_secret = encryptSecret(values.chatwoot_hmac_secret, FIELD_HMAC_SECRET);
+  const allowed = ["name", "chatwoot_url", "chatwoot_account_id", "chatwoot_bot_token", "system_prompt", "chatwoot_hmac_secret"];
   const keys = Object.keys(values).filter((k) => allowed.includes(k));
   if (keys.length === 0) return getTenant(slug);
   const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(", ");
@@ -125,5 +138,20 @@ export function checkPanelToken(tenant: Tenant, token: string | undefined): bool
   if (!token || !tenant.panel_token_hash) return false;
   const a = Buffer.from(sha256(token));
   const b = Buffer.from(tenant.panel_token_hash);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Creates a new API key for the HTTP channel (the previous one stops working) and returns it in clear, once. */
+export async function rotateApiKey(slug: string): Promise<string> {
+  const key = `rlk_${randomBytes(24).toString("base64url")}`;
+  const { rowCount } = await query("UPDATE tenants SET api_key_hash=$2 WHERE slug=$1", [slug, sha256(key)]);
+  if (!rowCount) throw new Error(`Tenant "${slug}" does not exist.`);
+  return key;
+}
+
+export function checkApiKey(tenant: Tenant, key: string | undefined): boolean {
+  if (!key || !tenant.api_key_hash) return false;
+  const a = Buffer.from(sha256(key));
+  const b = Buffer.from(tenant.api_key_hash);
   return a.length === b.length && timingSafeEqual(a, b);
 }

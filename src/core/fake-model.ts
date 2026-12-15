@@ -37,6 +37,15 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
     return say(JSON.stringify(pairs));
   }
 
+  if (system.includes("CLASSIFY_OPTION")) {
+    // Picks the option that shares a word (4+ letters) with the reply.
+    const [menu, reply] = textOf(last?.content).split("\n\nReply: ");
+    const words = norm(reply ?? "").match(/[a-z0-9]{4,}/g) ?? [];
+    const lines = menu.split("\n").slice(1);
+    const hit = lines.findIndex((l) => words.some((w) => norm(l).includes(w)));
+    return say(String(hit + 1));
+  }
+
   if (system.includes("DESCRIBE_IMAGE")) {
     const file = (Array.isArray(last?.content) ? last.content : []).find((p: any) => p.type === "file") as any;
     return say(`Image (${file?.mediaType ?? "unknown"}): ${fileText(file).slice(0, 200)}`);

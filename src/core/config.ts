@@ -43,4 +43,11 @@ export const config = {
   maxToolSteps: Number(env("MAX_TOOL_STEPS", "4")),
   /** Public URL of the server, used for panel and webhook links. */
   publicUrl: env("PUBLIC_URL"),
+  /** Durable turns: how long a worker owns a turn, how often idle workers look for turns, and how many run at once. */
+  turnLeaseSeconds: Number(env("TURN_LEASE_SECONDS", "180")),
+  turnMaxAttempts: Number(env("TURN_MAX_ATTEMPTS", "3")),
+  workerPollMs: Number(env("WORKER_POLL_MS", "2000")),
+  workerConcurrency: Number(env("WORKER_CONCURRENCY", "8")),
+  /** A flow session left idle this long starts over. */
+  flowTimeoutMinutes: Number(env("FLOW_TIMEOUT_MINUTES", "1440")),
 };
