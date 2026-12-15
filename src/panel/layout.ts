@@ -1,0 +1,100 @@
+// Plantilla y estilos del panel web. Sin dependencias de interfaz: HTML del servidor y un poco de CSS.
+import { html, raw } from "hono/html";
+import type { HtmlEscapedString } from "hono/utils/html";
+
+type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
+
+const ICONS: Record<string, string> = {
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+  flask: '<path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21.5h11.6a2 2 0 0 0 1.7-3L14 9V3"/>',
+  play: '<path d="m6 4 14 8-14 8z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+};
+
+export const icon = (name: keyof typeof ICONS | string, size = 16) =>
+  raw(`<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ""}</svg>`);
+
+const CSS = `
+:root{--bg:#f7f7f8;--surface:#fff;--line:#e6e6ea;--text:#16161a;--muted:#5f6170;--faint:#8b8d98;
+--accent:#1f6feb;--accent-ink:#fff;--ok:#1a7f37;--ok-bg:#e9f6ec;--bad:#c4302b;--bad-bg:#fdecea;--warn:#9a6700;--warn-bg:#fff6dd;
+--r:8px;--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;
+font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+@media (prefers-color-scheme:dark){:root{--bg:#111114;--surface:#18181c;--line:#2a2a31;--text:#ececf1;--muted:#a3a4b0;--faint:#7c7e8a;
+--accent:#4c8dff;--ok:#4ac26b;--ok-bg:#132a1b;--bad:#ff6b63;--bad-bg:#341716;--warn:#e3b341;--warn-bg:#2f2610}}
+*{box-sizing:border-box}body{margin:0;font-size:14px;line-height:1.5}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.i{vertical-align:-3px;flex:none}
+.wrap{max-width:1760px;margin:0 auto;padding:0 var(--s6)}
+header{background:var(--surface);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:var(--s5);height:56px}
+.brand{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+nav{display:flex;gap:var(--s1);margin-left:auto}
+nav a{display:flex;align-items:center;gap:6px;padding:6px var(--s3);border-radius:var(--r);color:var(--muted);font-weight:500}
+nav a:hover{background:var(--bg);text-decoration:none}nav a[aria-current]{color:var(--text);background:var(--bg)}
+main{padding:var(--s5) 0 96px}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 var(--s3)}
+.bar{display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;margin-bottom:var(--s4)}
+.bar .grow{flex:1}
+.muted{color:var(--muted)}.faint{color:var(--faint);font-size:13px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 var(--s3);border-radius:var(--r);border:1px solid var(--line);
+background:var(--surface);color:var(--text);font:inherit;font-weight:500;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--faint)}.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.danger{color:var(--bad)}.btn:disabled{opacity:.5;cursor:default}
+select,input[type=text],textarea{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:6px 10px;width:100%}
+select{width:auto;height:34px;padding-right:28px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+background-position:right 13px top 15px,right 8px top 15px;background-size:5px 5px;background-repeat:no-repeat}
+textarea{resize:vertical;min-height:64px}
+input:focus,textarea:focus,select:focus,.btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+th,td{padding:var(--s3);text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+th{font-size:12px;font-weight:600;color:var(--muted);background:var(--bg)}tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.end,th.end{text-align:right;white-space:nowrap}
+.sel{width:36px}.selbox{display:inline-flex;gap:var(--s2);align-items:center;cursor:pointer}.m-only{display:none}.col-q{width:32%}.col-a{width:46%}
+.stack{display:grid;gap:var(--s2)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.badge.ok{color:var(--ok);background:var(--ok-bg)}.badge.bad{color:var(--bad);background:var(--bad-bg)}.badge.warn{color:var(--warn);background:var(--warn-bg)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s4);margin-bottom:var(--s6)}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:var(--s4)}
+.kpi b{display:block;font-size:28px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s6);align-items:start}
+.section{margin-bottom:var(--s6)}
+.meter{display:grid;grid-template-columns:minmax(120px,200px) 1fr 48px;gap:var(--s3);align-items:center;padding:6px 0}
+.meter .track{height:8px;background:var(--line);border-radius:99px;overflow:hidden}.meter .fill{height:100%;background:var(--accent)}
+.empty{padding:var(--s6);text-align:center;color:var(--muted);background:var(--surface);border:1px dashed var(--line);border-radius:var(--r)}
+.flash{display:flex;gap:var(--s2);align-items:center;padding:var(--s3) var(--s4);border-radius:var(--r);margin-bottom:var(--s4);background:var(--ok-bg);color:var(--ok)}
+.flash.bad{background:var(--bad-bg);color:var(--bad)}
+details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:nowrap}details summary::-webkit-details-marker{display:none}
+details[open] summary{margin-bottom:var(--s2)}
+.sticky{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding:var(--s3) 0;margin-top:var(--s4)}
+.sticky .row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}.sticky .row .grow{flex:1}
+.reply{white-space:pre-wrap;max-width:60ch}
+@media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
+@media (max-width:640px){.wrap{padding:0 var(--s4)}header .wrap{gap:var(--s3)}nav a{padding:6px var(--s2)}nav a span{display:none}.brand{max-width:none;flex:1;min-width:0}
+.sticky .row .grow{display:none}.sticky .row .btn{flex:1;justify-content:center}
+table.cards thead{display:none}table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}
+table.cards tr{border-bottom:1px solid var(--line);padding:var(--s2) 0}table.cards td{border:0;padding:6px var(--s3);text-align:left}
+table.cards td.sel{width:auto}.m-only{display:inline;color:var(--muted)}table.cards td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);font-weight:600}
+.meter{grid-template-columns:110px 1fr 40px}.kpi b{font-size:22px}}
+`;
+
+export type Tab = "faqs" | "metricas" | "pruebas";
+
+export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab; body: Html; flash?: { text: string; bad?: boolean } }) {
+  const base = `/panel/${encodeURIComponent(opts.slug)}`;
+  const link = (tab: Tab, label: string, ic: string) =>
+    html`<a href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
+  return html`<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
+<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>
+<nav>${link("faqs", "FAQs", "inbox")}${link("metricas", "Métricas", "chart")}${link("pruebas", "Pruebas", "flask")}</nav></div></header>
+<main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
+}
+
+export const fmtDate = (d: Date | string) =>
+  new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(d));

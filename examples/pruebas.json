@@ -1,0 +1,5 @@
+[
+  { "pregunta": "¿Cuánto cuesta el envío en la ciudad?", "debe_incluir": ["8.000"], "fuente": "Envíos y entregas" },
+  { "pregunta": "¿Abren los domingos?", "debe_incluir": ["domingos"], "fuente": "Horarios y sedes" },
+  { "pregunta": "Quiero poner una queja por un cobro", "espera": "humano" }
+]

@@ -98,6 +98,31 @@ export async function updateDocument(tenantId: string, id: string, patch: {
   }
 }
 
+/**
+ * Agrega o actualiza según el origen: volver a importar el mismo archivo o la misma página
+ * actualiza su documento en vez de duplicarlo. Si nada cambió, no toca los vectores.
+ */
+export async function upsertDocument(tenantId: string, input: {
+  title: string; content: string; source: string; sourceRef: string; tags?: string[];
+  /** Primeros caracteres del id, como los que lleva el nombre de un archivo exportado. */
+  idPrefix?: string;
+}): Promise<{ id: string; chunks: number; status: "created" | "updated" | "unchanged" }> {
+  const { rows } = await query<Document & { by_id: boolean }>(
+    `SELECT *, ($2::text IS NOT NULL AND id::text LIKE $2 || '%') AS by_id FROM documents
+     WHERE tenant_id=$1 AND (($2::text IS NOT NULL AND id::text LIKE $2 || '%') OR (source=$3 AND source_ref=$4))
+     ORDER BY by_id DESC, updated_at DESC LIMIT 1`,
+    [tenantId, input.idPrefix ?? null, input.source, input.sourceRef],
+  );
+  const current = rows[0];
+  if (!current) return { ...(await addDocument(tenantId, input)), status: "created" };
+  const tagsChanged = input.tags !== undefined && input.tags.join(",") !== current.tags.join(",");
+  if (current.title === input.title && current.content === input.content && !tagsChanged) {
+    return { id: current.id, chunks: 0, status: "unchanged" };
+  }
+  await updateDocument(tenantId, current.id, { title: input.title, content: input.content, tags: input.tags });
+  return { id: current.id, chunks: chunkText(input.content).length, status: "updated" };
+}
+
 /** Acepta el id completo o sus primeros caracteres (como en git). */
 export async function getDocument(tenantId: string, idOrPrefix: string): Promise<Document> {
   const { rows } = await query<Document>(
