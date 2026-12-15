@@ -1,15 +1,15 @@
 {
   "name": "replyline",
-  "version": "0.1.0",
-  "description": "Agente de IA de código abierto para atender clientes en WhatsApp, Instagram y Messenger a través de Chatwoot, con RAG por empresa, aprendizaje de conversaciones y un CLI para gestionar el conocimiento.",
-  "main": "dist/index.js",
+  "version": "0.2.0",
+  "description": "Agente de IA de código abierto para atender clientes en WhatsApp, Instagram y Messenger a través de Chatwoot, con RAG por empresa, herramientas, notas de voz, aprendizaje de conversaciones, métricas, evaluaciones, panel web y un CLI.",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli/index.ts",
     "replyline": "tsx src/cli/index.ts",
     "serve": "tsx src/cli/index.ts serve",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bash scripts/smoke.sh"
+    "test": "tsx --test test/unit.test.ts test/e2e.test.ts",
+    "test:unit": "tsx --test test/unit.test.ts"
   },
   "keywords": [
     "chatwoot",
@@ -26,11 +26,15 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",
     "@ai-sdk/openai": "^4.0.135",
+    "@ai-sdk/provider": "4.0.41",
     "@hono/node-server": "^2.1.13",
     "ai": "^7.1.6",
     "commander": "^15.1.0",
     "hono": "^5.0.3",
+    "mammoth": "^1.13.1",
+    "node-html-parser": "^9.0.22",
     "pg": "^8.23.1",
+    "unpdf": "^3.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -45,5 +49,6 @@
   },
   "engines": {
     "node": ">=22"
-  }
+  },
+  "packageManager": "pnpm@12.16.1"
 }

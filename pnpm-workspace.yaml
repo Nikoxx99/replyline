@@ -1,0 +1,10 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@ai-sdk/anthropic@4.0.121'
+  - '@ai-sdk/gateway@4.0.168'
+  - '@ai-sdk/openai@4.0.135'
+  - '@ai-sdk/provider-utils@5.0.93'
+  - '@ai-sdk/provider@4.0.41'
+  - '@hono/node-server@2.1.13'
+  - ai@7.1.6
