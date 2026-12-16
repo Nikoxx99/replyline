@@ -63,6 +63,15 @@ const leanAiPlugin = {
       `,
       loader: "js",
     }));
+
+    // Replyline only extracts text streams from PDFs (no raster rendering/OCR), so PDF.js JPEG2000/JBIG2 decoders (~900 KiB) are never used.
+    b.onResolve({ filter: /pdfjs-decoders(\.mjs)?$/ }, (args) =>
+      args.importer.replace(/\\/g, "/").includes("/unpdf/") ? { path: "pdfjs-decoders-stub", namespace: "lean-ai" } : null,
+    );
+    b.onLoad({ filter: /^pdfjs-decoders-stub$/, namespace: "lean-ai" }, () => ({
+      contents: "export const loadDecoder = () => Promise.resolve(null);",
+      loader: "js",
+    }));
   },
 };
 
