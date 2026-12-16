@@ -294,6 +294,58 @@ test("HTTP API channel: any app gets the flow, the agent and the handoff in the 
   assert.ok(ids.rows.every((r) => r.conversation_id < 0));
 });
 
+test("HTTP API channel rejects bodies over 1 MiB with 413", async () => {
+  const app = createApp();
+  const key = await rotateApiKey(slug);
+  await refresh();
+  const bigBody = JSON.stringify({ conversation_id: "big", message: { text: "x".repeat(2 * 1024 * 1024) } });
+
+  const inMem = await app.request(`/v1/tenants/${slug}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: bigBody,
+  });
+  assert.equal(inMem.status, 413);
+
+  const byHeader = await app.request(`/v1/tenants/${slug}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "content-length": String(2 * 1024 * 1024) },
+    body: "{}",
+  });
+  assert.equal(byHeader.status, 413);
+
+  // Also verify over a live HTTP socket (both with Content-Length and chunked streaming).
+  const srv = app.listen(0);
+  await new Promise<void>((ok) => srv.once("listening", ok));
+  try {
+    const port = (srv.address() as AddressInfo).port;
+    const res = await fetch(`http://127.0.0.1:${port}/v1/tenants/${slug}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: bigBody,
+    });
+    assert.equal(res.status, 413);
+
+    const stream = new ReadableStream({
+      start(c) {
+        const chunk = new Uint8Array(65536).fill(120);
+        for (let i = 0; i < 32; i++) c.enqueue(chunk);
+        c.close();
+      },
+    });
+    const chunked = await fetch(`http://127.0.0.1:${port}/v1/tenants/${slug}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: stream,
+      // @ts-expect-error Node fetch requires duplex for ReadableStream bodies
+      duplex: "half",
+    });
+    assert.equal(chunked.status, 413);
+  } finally {
+    srv.close();
+  }
+});
+
 test("tools: server-bound parameters, no path tricks and no cross-site redirects", async () => {
   const t = await addTool(tenant.id, {
     name: "my_orders", description: "The customer's orders", url: `${mock}/api-biz/customers/{phone}/orders`,

@@ -1,6 +1,9 @@
 // Minimal zero-dependency HTTP server, router, cookie helpers, and XSS-safe HTML templates built on node:http.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
+/** Default request body cap (1 MiB) applied to every route unless a caller passes a larger limit. */
+export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
 export type HttpRes = { status: number; headers: Record<string, string>; body: string };
 
 export interface HttpReq {
@@ -10,9 +13,11 @@ export interface HttpReq {
   query: URLSearchParams;
   header(name: string): string | undefined;
   cookie(name: string): string | undefined;
+  /** Reads the UTF-8 request body up to maxBytes (defaults to DEFAULT_MAX_BODY_BYTES, 1 MiB). */
   text(maxBytes?: number): Promise<string>;
 }
 
+/** Thrown when Content-Length or streamed bytes exceed the route's body limit (mapped to HTTP 413). */
 export class BodyTooLargeError extends Error {}
 
 export const jsonRes = (data: unknown, status = 200): HttpRes =>
@@ -48,10 +53,12 @@ const readCookie = (header: string | undefined, name: string): string | undefine
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESC[c]);
 
+/** Wrapper marking a string as trusted HTML so `html` templates do not double-escape it. */
 export class HtmlSafe {
   constructor(private readonly s: string) {}
   toString() { return this.s; }
 }
+/** Marks a trusted static HTML fragment (such as inline SVG icons or CSS) as safe. */
 export const raw = (s: string) => new HtmlSafe(s);
 
 function renderPart(v: unknown): string {
@@ -61,6 +68,7 @@ function renderPart(v: unknown): string {
   return esc(String(v));
 }
 
+/** Tagged template that HTML-escapes every interpolated value unless wrapped in `raw(...)` or `html`. */
 export function html(strings: TemplateStringsArray, ...values: unknown[]): HtmlSafe {
   let out = strings[0];
   for (let i = 0; i < values.length; i++) out += renderPart(values[i]) + strings[i + 1];
@@ -69,18 +77,29 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): HtmlS
 
 // ---------------- Node HTTP adapter + in-memory test driver ----------------
 
-async function readStream(req: IncomingMessage, maxBytes?: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
-    size += buf.byteLength;
-    if (maxBytes && size > maxBytes) { req.destroy(); throw new BodyTooLargeError(); }
-    chunks.push(buf);
-  }
-  return chunks.length === 1 ? chunks[0].toString("utf8") : Buffer.concat(chunks).toString("utf8");
+/** Streams the request body up to maxBytes, pausing immediately on overflow so the 413 response flushes without TCP reset. */
+function readStream(req: IncomingMessage, maxBytes: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (c: Buffer | string) => {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.byteLength;
+      if (size > maxBytes) {
+        req.off("data", onData);
+        req.pause();
+        reject(new BodyTooLargeError());
+        return;
+      }
+      chunks.push(buf);
+    };
+    req.on("data", onData);
+    req.once("end", () => resolve(chunks.length === 1 ? chunks[0].toString("utf8") : Buffer.concat(chunks).toString("utf8")));
+    req.once("error", reject);
+  });
 }
 
+/** Wraps a request dispatcher with both a live Node HTTP server (`listen`) and an in-memory test driver (`request`). */
 export function createHttpApp(dispatch: (req: HttpReq) => Promise<HttpRes>) {
   return {
     listen(port: number): Server {
@@ -91,13 +110,19 @@ export function createHttpApp(dispatch: (req: HttpReq) => Promise<HttpRes>) {
         const path = qIdx === -1 ? (req.url ?? "/") : req.url!.slice(0, qIdx);
         const query = new URLSearchParams(qIdx === -1 ? "" : req.url!.slice(qIdx + 1));
         const headers = req.headers;
+        const getHeader = (n: string) => { const v = headers[n.toLowerCase()]; return Array.isArray(v) ? v.join(", ") : v; };
         let cachedBody: Promise<string> | undefined;
         const hreq: HttpReq = {
           method: (req.method ?? "GET").toUpperCase(),
           url: fullUrl, path, query,
-          header: (n) => { const v = headers[n.toLowerCase()]; return Array.isArray(v) ? v.join(", ") : v; },
+          header: getHeader,
           cookie: (n) => readCookie(typeof headers.cookie === "string" ? headers.cookie : undefined, n),
-          text: (maxBytes) => (cachedBody ??= readStream(req, maxBytes)),
+          text: async (maxBytes = DEFAULT_MAX_BODY_BYTES) => {
+            if (Number(getHeader("content-length") ?? 0) > maxBytes) throw new BodyTooLargeError();
+            const body = await (cachedBody ??= readStream(req, maxBytes));
+            if (Buffer.byteLength(body) > maxBytes) throw new BodyTooLargeError();
+            return body;
+          },
         };
         try {
           const out = await dispatch(hreq);
@@ -121,7 +146,10 @@ export function createHttpApp(dispatch: (req: HttpReq) => Promise<HttpRes>) {
         url: full.toString(), path: full.pathname, query: full.searchParams,
         header: (n) => h.get(n) ?? undefined,
         cookie: (n) => readCookie(h.get("cookie") ?? undefined, n),
-        text: async (maxBytes) => { if (maxBytes && Buffer.byteLength(rawBody) > maxBytes) throw new BodyTooLargeError(); return rawBody; },
+        text: async (maxBytes = DEFAULT_MAX_BODY_BYTES) => {
+          if (Number(h.get("content-length") ?? 0) > maxBytes || Buffer.byteLength(rawBody) > maxBytes) throw new BodyTooLargeError();
+          return rawBody;
+        },
       };
       try {
         const out = await dispatch(hreq);

@@ -1,4 +1,10 @@
-// HTTP API channel: any app talks to Replyline without Chatwoot.
+// HTTP API channel: any app (a website chat, a mobile app, a WhatsApp or Telegram integration of your own)
+// talks to Replyline without Chatwoot. One request per customer message; the replies come back in the response.
+//
+//   POST /v1/tenants/<slug>/messages                       Authorization: Bearer rlk_...
+//   POST /v1/tenants/<slug>/conversations/<id>/status      {"status": "bot" | "human" | "resolved"}
+//
+// The same flows, agent, tools, handoffs, learning and metrics run as with Chatwoot.
 import { getTenant, checkApiKey, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { query } from "../core/db.js";
 import { logEvent, markHandled } from "../core/conversations.js";
@@ -52,6 +58,7 @@ export type ApiAction =
   | { type: "priority"; priority: Priority }
   | { type: "attributes"; values: Record<string, unknown> };
 
+/** A Channel that collects everything instead of sending it, so it can go back in the HTTP response. */
 export class CollectingChannel implements Channel {
   replies: ApiReply[] = [];
   notes: string[] = [];
@@ -69,6 +76,7 @@ export class CollectingChannel implements Channel {
 type Status = "bot" | "human" | "resolved";
 type ChannelConv = { conversation_id: number; status: Status };
 
+/** The internal (negative) id of an outside conversation, created on first use so it never collides with Chatwoot's. */
 export const channelConversation = async (tenantId: string, externalId: string, channel = API_CHANNEL): Promise<ChannelConv> =>
   (await query<ChannelConv>(
     `INSERT INTO channel_conversations (tenant_id, channel, external_id) VALUES ($1,$2,$3)
@@ -79,6 +87,7 @@ export const channelConversation = async (tenantId: string, externalId: string, 
 const setConvStatus = (tenantId: string, conversationId: number, status: Status) =>
   query("UPDATE channel_conversations SET status=$3, updated_at=now() WHERE tenant_id=$1 AND conversation_id=$2", [tenantId, conversationId, status]);
 
+/** Handles one message from an outside app and returns what to show the customer. */
 export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   const parsed = validateSchema<ParsedMessage>(MESSAGE_SCHEMA, input);
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${i.path}: ${i.message}`).join("; "));
@@ -110,6 +119,8 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   const attachments = req.message.attachments.map((a) => ({ file_type: a.type, data_url: a.url }));
   if (!text && !attachments.length) return { ...base, status: (await channelConversation(tenant.id, req.conversation_id)).status, result: "ignored" };
 
+  // Upsert the conversation (a resolved conversation that gets a new message becomes the bot's again)
+  // and store the customer message atomically; duplicate external_ids return the prior handled flag.
   const { rows: [row] } = await query<{ conversation_id: number; status: Status; id: string | null; prev_handled: boolean | null }>(
     `WITH conv AS (
        INSERT INTO channel_conversations (tenant_id, channel, external_id) VALUES ($1,$2,$3)
@@ -141,6 +152,7 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   };
 }
 
+/** Changes who handles an outside conversation. "resolved" also proposes FAQs and closes any flow. */
 export async function setApiConversationStatus(tenant: Tenant, externalId: string, status: Status) {
   const conv = await channelConversation(tenant.id, externalId);
   await setConvStatus(tenant.id, conv.conversation_id, status);
@@ -173,13 +185,16 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
     return jsonRes({ error: { code: "unauthorized", message: "Missing or wrong API key (Authorization: Bearer rlk_...)." } }, 401);
   }
 
+  // Read body outside JSON.parse's catch so BodyTooLargeError propagates as HTTP 413.
+  const raw = await req.text();
   let body: any = null;
-  try { body = JSON.parse(await req.text()); } catch {}
+  try { body = JSON.parse(raw); } catch {}
 
   if (mMsg) {
     const parsed = validateSchema<ParsedMessage>(MESSAGE_SCHEMA, body);
     if (!parsed.success) return jsonRes({ error: { code: "invalid_request", message: "Invalid request.", issues: parsed.error.issues } }, 400);
     try { return jsonRes(await handleApiMessage(tenant, parsed.data)); } catch (e) {
+      // The message is stored and still unanswered: sending it again with the same id answers it.
       console.error(`[${tenant.slug}] api`, e);
       return jsonRes({ error: { code: "temporarily_unavailable", message: "Could not answer now; send the same message again.", retry: true } }, 503);
     }
