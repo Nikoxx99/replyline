@@ -1,3 +1,4 @@
+import type pg from "pg";
 import { lockPool, query } from "./db.js";
 import type { ChatMessage } from "./llm.js";
 import type { Flow, Session } from "./flows.js";
@@ -8,6 +9,15 @@ import { config } from "./config.js";
 /** Removes emails, phone numbers and long numbers before saving. */
 export const redact = (text: string) =>
   text.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]");
+
+/**
+ * Text Postgres always accepts: no NUL characters (text rejects them) and no half emoji (jsonb rejects a lone
+ * surrogate, and a cut at a fixed length can leave one) (R06, R10).
+ */
+export const clean = (text: string) => text.toWellFormed().replaceAll("\u0000", "");
+
+/** JSON for a jsonb column, with every string cleaned. */
+export const toJson = (value: unknown) => JSON.stringify(value, (_, v) => (typeof v === "string" ? clean(v) : v));
 
 export type Role = "customer" | "bot" | "human";
 
@@ -60,11 +70,13 @@ export const markHandled = (tenantId: string, conversationId: number, ids?: numb
 
 export const logEvent = (tenantId: string, conversationId: number | null, kind: string, detail: object = {}) =>
   query("INSERT INTO agent_events (tenant_id, conversation_id, kind, detail) VALUES ($1,$2,$3,$4)", [
-    tenantId, conversationId, kind, JSON.stringify(detail),
+    tenantId, conversationId, kind, toJson(detail),
   ]);
 
+export type BurstMessage = { id: number; content: string; hasMedia?: boolean };
 export type Turn = {
-  burst: { id: number; content: string; hasMedia?: boolean }[];
+  /** Every unanswered customer message, in the order the customer wrote them. */
+  burst: BurstMessage[];
   history: ChatMessage[];
   botTurns: number;
   flows: Flow[];
@@ -72,31 +84,62 @@ export type Turn = {
   rawTools: (AgentTool & { headers_enc: string | null })[];
 };
 
-type RawMsg = { id: number; role: Role; content: string; handled: boolean; has_media: boolean };
+/** Most messages one turn answers; the rest wait for the next turn. */
+const MAX_BURST = 200;
 
 /**
- * Handles one turn of a conversation at a time, even across several Replyline instances.
- * Inside the advisory lock, fetches the unanswered customer messages (the burst), earlier history,
- * recent bot turns, active flows, flow session and active tools in one query.
- * If another turn already answered those messages, the burst is empty.
+ * Runs `fn` for one conversation at a time in this process, in arrival order. A busy conversation then holds one
+ * lock connection, not one per waiting request: the others never run out of connections (R21).
  */
-export async function withConversationTurn<T>(tenantId: string, conversationId: number, fn: (turn: Turn) => Promise<T>): Promise<T> {
-  const client = await lockPool.connect();
-  // If Postgres drops this connection mid-turn, the query fails (and the turn retries); the process stays up.
-  const onError = (e: Error) => console.error("[db] lock connection error:", e.message);
-  client.on("error", onError);
+const queues = new Map<string, Promise<unknown>>();
+function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => {});
+  queues.set(key, tail);
+  void tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
+  return run;
+}
+
+/** Holds the conversation's lock while `fn` runs, even across several Replyline instances. */
+export function withConversationLock<T>(tenantId: string, conversationId: number, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const key = `${tenantId}:${conversationId}`;
-  try {
-    await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [key]);
+  return inOrder(key, async () => {
+    const client = await lockPool.connect();
+    // If Postgres drops this connection mid-turn, the query fails (and the turn retries); the process stays up.
+    const onError = (e: Error) => console.error("[db] lock connection error:", e.message);
+    client.on("error", onError);
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [key]);
+      return await fn(client);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key]).catch(() => {});
+      client.off("error", onError);
+      client.release();
+    }
+  });
+}
+
+/**
+ * Handles one turn of a conversation at a time. Inside the lock, fetches the unanswered customer messages
+ * (the burst, all of them: R09), the history before them, recent bot turns, active flows, the flow session and
+ * active tools in one query. If another turn already answered those messages, the burst is empty.
+ */
+export function withConversationTurn<T>(tenantId: string, conversationId: number, fn: (turn: Turn) => Promise<T>): Promise<T> {
+  return withConversationLock(tenantId, conversationId, async (client) => {
     const { rows: [st] } = await client.query<{
-      messages: RawMsg[]; bot_turns: number; flows: Flow[]; session: Session | null;
+      burst: { id: string; content: string; has_media: boolean; chatwoot_message_id: string | null }[];
+      history: { role: Role; content: string }[]; bot_turns: number; flows: Flow[]; session: Session | null;
       tools: (AgentTool & { headers_enc: string | null })[];
     }>(
       `SELECT
-         (SELECT coalesce(json_agg(t ORDER BY id), '[]'::json) FROM (
-            SELECT id, role, content, handled, (attachments IS NOT NULL) AS has_media
-            FROM messages WHERE tenant_id=$1 AND conversation_id=$2 ORDER BY id DESC LIMIT $3
-          ) t) AS messages,
+         (SELECT coalesce(json_agg(t ORDER BY t.id), '[]'::json) FROM (
+            SELECT id, content, chatwoot_message_id, (attachments IS NOT NULL) AS has_media FROM messages
+            WHERE tenant_id=$1 AND conversation_id=$2 AND role='customer' AND NOT handled ORDER BY id LIMIT ${MAX_BURST}
+          ) t) AS burst,
+         (SELECT coalesce(json_agg(t ORDER BY t.id), '[]'::json) FROM (
+            SELECT id, role, content FROM messages
+            WHERE tenant_id=$1 AND conversation_id=$2 AND (handled OR role <> 'customer') ORDER BY id DESC LIMIT $3
+          ) t) AS history,
          (SELECT count(*)::int FROM agent_events
             WHERE tenant_id=$1 AND conversation_id=$2 AND kind='answered' AND created_at > now() - interval '10 minutes') AS bot_turns,
          (SELECT coalesce(json_agg(f.definition ORDER BY f.flow_id), '[]'::json) FROM flows f WHERE f.tenant_id=$1 AND f.active) AS flows,
@@ -104,28 +147,33 @@ export async function withConversationTurn<T>(tenantId: string, conversationId: 
             SELECT flow_id, node, mode, vars, retries, updated_at FROM flow_sessions WHERE tenant_id=$1 AND conversation_id=$2
           ) s) AS session,
          (SELECT coalesce(json_agg(a ORDER BY a.name), '[]'::json) FROM agent_tools a WHERE a.tenant_id=$1 AND a.active) AS tools`,
-      [tenantId, conversationId, config.historyMessages + 20],
+      [tenantId, conversationId, config.historyMessages],
     );
-    const pending = (r: RawMsg) => r.role === "customer" && !r.handled;
-    const burst = st.messages.filter(pending).map((r) => ({ id: Number(r.id), content: r.content, hasMedia: r.has_media }));
-    const history: ChatMessage[] = st.messages.filter((r) => !pending(r)).slice(-config.historyMessages)
-      .map((r) => ({ role: r.role === "customer" ? "user" : "assistant", content: r.content }));
-    return await fn({ burst, history, botTurns: st.bot_turns, flows: st.flows, session: st.session, rawTools: st.tools });
-  } finally {
-    await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key]).catch(() => {});
-    client.off("error", onError);
-    client.release();
-  }
+    // Chatwoot can deliver webhooks out of order: its message ids keep the order the customer wrote in (R29).
+    const rows = st.burst.every((r) => r.chatwoot_message_id !== null)
+      ? [...st.burst].sort((a, b) => Number(a.chatwoot_message_id) - Number(b.chatwoot_message_id))
+      : st.burst;
+    const burst = rows.map((r) => ({ id: Number(r.id), content: r.content, hasMedia: r.has_media }));
+    const history: ChatMessage[] = st.history.map((r) => ({ role: r.role === "customer" ? "user" : "assistant", content: r.content }));
+    return fn({ burst, history, botTurns: st.bot_turns, flows: st.flows, session: st.session, rawTools: st.tools });
+  });
 }
 
-/** Atomically persists a turn's bot reply, marks burst handled, updates/clears flow session, logs event and finishes turn_job in one query. */
-export async function commitTurn(tenantId: string, conversationId: number, opts: {
+export type TurnCommit = {
   botReply?: string;
-  burstIds: number[];
-  session?: Session | null; // undefined = leave untouched, null = delete, object = upsert
+  /** The messages this turn answered; absent = every unanswered message of the conversation. */
+  burstIds?: number[];
+  /** Absent = leave untouched, null = delete, object = save (and refresh its idle timer). */
+  session?: Session | null;
   event?: { kind: string; detail: object };
-  finishJob?: TurnJob;
-}) {
+};
+
+/**
+ * Stores a finished turn in one statement: the bot's reply, the burst marked handled, the flow session, the event,
+ * and the durable turn (deleted, or left for the newer messages that arrived meanwhile, unlocked and with a clean
+ * state). Only the claim that ran the turn can finish it.
+ */
+export async function commitTurn(tenantId: string, conversationId: number, opts: TurnCommit & { job?: TurnJob }) {
   const s = opts.session;
   const sessionMode = s === undefined ? 0 : s === null ? 1 : 2;
   await query(
@@ -136,7 +184,7 @@ export async function commitTurn(tenantId: string, conversationId: number, opts:
        ),
        handled AS (
          UPDATE messages SET handled=true
-         WHERE tenant_id=$1 AND conversation_id=$2 AND NOT handled AND id = ANY($4::bigint[])
+         WHERE tenant_id=$1 AND conversation_id=$2 AND NOT handled AND ($4::bigint[] IS NULL OR id = ANY($4::bigint[]))
        ),
        sdel AS (
          DELETE FROM flow_sessions WHERE $5::int = 1 AND tenant_id=$1 AND conversation_id=$2
@@ -152,18 +200,18 @@ export async function commitTurn(tenantId: string, conversationId: number, opts:
          SELECT $1, $2, $11::text, $12::jsonb WHERE $11::text IS NOT NULL
        ),
        jdel AS (
-         DELETE FROM turn_jobs WHERE $13::int IS NOT NULL AND tenant_id=$1 AND conversation_id=$2 AND version=$13::int RETURNING 1
+         DELETE FROM turn_jobs WHERE $14::uuid IS NOT NULL AND tenant_id=$1 AND conversation_id=$2 AND version=$13::int AND claimed_by=$14::uuid RETURNING 1
        )
-     UPDATE turn_jobs SET locked_until=NULL
-     WHERE $13::int IS NOT NULL AND tenant_id=$1 AND conversation_id=$2 AND NOT EXISTS (SELECT 1 FROM jdel)`,
+     UPDATE turn_jobs SET locked_until=NULL, claimed_by=NULL, state=NULL
+     WHERE $14::uuid IS NOT NULL AND tenant_id=$1 AND conversation_id=$2 AND claimed_by=$14::uuid AND NOT EXISTS (SELECT 1 FROM jdel)`,
     [
       tenantId, conversationId,
-      opts.botReply || null,
-      opts.burstIds,
+      opts.botReply ? clean(opts.botReply) : null,
+      opts.burstIds ?? null,
       sessionMode,
-      s?.flow_id ?? null, s?.node ?? null, s?.mode ?? null, s ? JSON.stringify(s.vars) : null, s?.retries ?? null,
-      opts.event?.kind ?? null, opts.event ? JSON.stringify(opts.event.detail) : null,
-      opts.finishJob?.version ?? null,
+      s?.flow_id ?? null, s?.node ?? null, s?.mode ?? null, s ? toJson(s.vars) : null, s?.retries ?? null,
+      opts.event?.kind ?? null, opts.event ? toJson(opts.event.detail) : null,
+      opts.job?.version ?? null, opts.job?.claimed_by ?? null,
     ],
   );
 }

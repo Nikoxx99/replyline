@@ -1,7 +1,7 @@
 // The agent: searches the tenant's knowledge, calls tools, and answers or hands off to a human.
 import { complete, respond, type ChatMessage, type ToolTrace } from "./llm.js";
 import { search, type SearchHit } from "./knowledge.js";
-import { listTools, toToolSet, type AgentTool, type ToolContext } from "./tools.js";
+import { listTools, toToolSet, type AgentTool, type ToolContext, type ToolRunner } from "./tools.js";
 import { withTenant } from "./budget.js";
 import type { Tenant } from "./tenants.js";
 
@@ -17,6 +17,8 @@ export type AnswerOptions = {
   tool?: ToolContext;
   /** Active tools already loaded by the turn query, avoiding a duplicate DB lookup. */
   tools?: AgentTool[];
+  /** How to run a tool (the turn's own runner remembers calls that change data, so a retry does not repeat them). */
+  run?: ToolRunner;
 };
 
 export const DEFAULT_HANDOFF_MESSAGE = "Let me connect you with someone from our team. They'll reply shortly.";
@@ -75,7 +77,7 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
     const { text, tools: trace } = await respond(
       buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions),
       [...history, { role: "user", content: question }],
-      toToolSet(tools, opts.tool),
+      toToolSet(tools, opts.tool, opts.run),
     );
     const handoff = parseHandoff(text);
     if (handoff || !text) {

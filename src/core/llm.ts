@@ -24,6 +24,18 @@ async function chatModel() {
 
 export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${config.llmProvider}:${config.llmModel}`);
 
+/**
+ * Whether an error means the model provider is down or overloaded (rate limits, 5xx, timeouts), not that the
+ * request was wrong. Turns wait out such outages instead of using up their attempts.
+ */
+export function isModelOutage(e: any): boolean {
+  const err = e?.lastError ?? e;
+  if (err?.name === "TimeoutError" || err?.name === "AbortError") return true;
+  const s = err?.statusCode;
+  if (typeof s === "number") return s === 408 || s === 429 || s >= 500;
+  return err?.isRetryable === true;
+}
+
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[]): Promise<string> {
   await assertBudget();

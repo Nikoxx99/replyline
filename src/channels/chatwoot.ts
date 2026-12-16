@@ -54,11 +54,18 @@ export class ChatwootClient {
   }
   private req(method: string, path: string, body?: unknown, retrySafe = method === "GET") { return call(this.base, this.token, method, path, body, retrySafe); }
 
-  /** Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere. */
-  sendMessage(id: number, content: string, items?: SelectItem[]) {
-    return this.req("POST", `/conversations/${id}/messages`, items?.length
-      ? { content, message_type: "outgoing", private: false, content_type: "input_select", content_attributes: { items } }
-      : { content, message_type: "outgoing", private: false });
+  /**
+   * Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere.
+   * `ref` goes in content_attributes.replyline: Chatwoot reports the new message back to the bot with it, which tells
+   * Replyline the message arrived even when the response to this call was lost.
+   */
+  sendMessage(id: number, content: string, items?: SelectItem[], ref?: string) {
+    const attrs = { ...(items?.length ? { items } : {}), ...(ref ? { replyline: ref } : {}) };
+    return this.req("POST", `/conversations/${id}/messages`, {
+      content, message_type: "outgoing", private: false,
+      ...(items?.length ? { content_type: "input_select" } : {}),
+      ...(Object.keys(attrs).length ? { content_attributes: attrs } : {}),
+    });
   }
 
   /** Internal note visible only to human agents. */
