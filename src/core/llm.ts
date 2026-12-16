@@ -71,7 +71,9 @@ export async function embed(texts: string[]): Promise<number[][]> {
   }
   if (config.embeddingProvider !== "openai") throw new Error(`Unknown EMBEDDING_PROVIDER: ${config.embeddingProvider}`);
   const [{ embedMany }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
-  const { embeddings, usage } = await embedMany({ model: openai.embedding(config.embeddingModel), values: texts });
+  const { embeddings, usage } = await embedMany({
+    model: openai.embedding(config.embeddingModel), values: texts, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
+  });
   await recordUsage("embedding", { input: usage?.tokens });
   for (const e of embeddings) if (e.length !== config.embeddingDim) throw new Error(`The model returned ${e.length}-dimension vectors but EMBEDDING_DIM is ${config.embeddingDim}.`);
   return embeddings;
@@ -84,7 +86,9 @@ export async function transcribe(audio: Uint8Array): Promise<string | null> {
   if (config.transcriptionProvider === "fake") return new TextDecoder().decode(audio).trim();
   if (config.transcriptionProvider !== "openai") throw new Error(`Unknown TRANSCRIPTION_PROVIDER: ${config.transcriptionProvider}`);
   const [{ transcribe: sdkTranscribe }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
-  return (await sdkTranscribe({ model: openai.transcription(config.transcriptionModel), audio })).text.trim();
+  return (await sdkTranscribe({
+    model: openai.transcription(config.transcriptionModel), audio, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
+  })).text.trim();
 }
 
 const DESCRIBE_PROMPT = `DESCRIBE_IMAGE

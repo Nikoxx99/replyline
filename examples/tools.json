@@ -3,14 +3,14 @@
     "name": "lookup_order",
     "description": "Gets the status and tracking number of an order. Use it when the customer asks about their order and gives the number.",
     "method": "GET",
-    "url": "https://api.example-store.com/orders/{number}",
+    "url": "https://api.example.invalid/orders/{number}",
     "headers": { "Authorization": "Bearer CHANGE-THIS-TOKEN" },
     "parameters": ["number:string:Order number, e.g. 4521"]
   },
   {
     "name": "check_stock",
     "description": "Says whether a product is in stock and in which sizes or colors. Use it when someone asks if a product is available.",
-    "url": "https://api.example-store.com/stock",
+    "url": "https://api.example.invalid/stock",
     "parameters": [
       { "name": "product", "type": "string", "description": "Product name or SKU" },
       { "name": "size", "type": "string", "description": "Size, if the customer said it", "required": false }

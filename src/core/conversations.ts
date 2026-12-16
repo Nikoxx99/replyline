@@ -6,9 +6,7 @@ import type { TurnJob } from "./jobs.js";
 import type { AgentTool } from "./tools.js";
 import { config } from "./config.js";
 
-/** Removes emails, phone numbers and long numbers before saving. */
-export const redact = (text: string) =>
-  text.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]");
+export { redact } from "./redact.js";
 
 /**
  * Text Postgres always accepts: no NUL characters (text rejects them) and no half emoji (jsonb rejects a lone

@@ -1,6 +1,8 @@
 FROM node:26-alpine AS build
 WORKDIR /app
-RUN npm install -g --no-audit --no-fund pnpm@12.16.1
+ENV PNPM_HOME=/pnpm PATH="/pnpm/bin:$PATH"
+RUN wget -qO /tmp/install-pnpm.sh https://get.pnpm.io/install.sh \
+  && ENV=/root/.shrc SHELL=/bin/sh PNPM_VERSION=12.16.1 sh /tmp/install-pnpm.sh
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 RUN pnpm install --frozen-lockfile
 COPY src ./src
@@ -16,6 +18,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build --chown=replyline:replyline /app/dist ./dist
 COPY --chown=replyline:replyline migrations ./migrations
+COPY --chown=replyline:replyline examples ./examples
 COPY --chown=replyline:replyline package.json ./
 USER replyline
 EXPOSE 3000

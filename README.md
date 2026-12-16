@@ -21,21 +21,9 @@ The bot asks what you need, then hands the request to sales with the private not
 
 ## Install
 
-```bash
-pnpm add -g replyline
-replyline --help
-```
+[Start with Docker or the npm package](#get-started) · [Connect Chatwoot](#with-chatwoot) · [Use the HTTP API](#the-http-api-channel) · [Website](https://nikoxx99.github.io/replyline/)
 
-Or try the bundled CLI in Docker on amd64 or arm64, then run the server with your [environment settings](https://github.com/Nikoxx99/replyline/blob/main/.env.example). Set `DATABASE_URL` to a PostgreSQL instance with pgvector reachable from the container and keep the generated key in your secret manager.
-
-```bash
-docker run --rm ghcr.io/nikoxx99/replyline replyline --help
-docker run --rm ghcr.io/nikoxx99/replyline replyline secrets generate-key >> .env
-docker run --rm --env-file .env ghcr.io/nikoxx99/replyline replyline db migrate
-docker run --env-file .env -p 3000:3000 ghcr.io/nikoxx99/replyline
-```
-
-[Set up a business](#get-started-in-5-minutes) · [Connect Chatwoot](#with-chatwoot) · [Use the HTTP API](#the-http-api-channel) · [Website](https://nikoxx99.github.io/replyline/)
+For a permanent CLI install, run `pnpm add -g replyline`. The commands below use `replyline` for that install. Without a global install, use `pnpm dlx replyline`. From a clone with dependencies installed, use `pnpm replyline`.
 
 ## How Replyline works
 
@@ -73,74 +61,96 @@ License: Apache 2.0.
 
 Each channel is a small adapter over one core: the flow engine, the agent, durable turns and handoffs are the same for all of them. More in [docs/architecture.md](docs/architecture.md).
 
-## Get started in 5 minutes
+<a id="get-started-in-5-minutes"></a>
 
-Requirements: Node 26+, pnpm and Postgres 16+ with pgvector (or Docker).
+## Get started
+
+Start in a new directory with an empty database. Both routes create a sample business called `my-shop`, two example tools, a support menu and a document about opening hours. The fake provider answers without an AI key. The tools have placeholder URLs, so order lookup hands off to a person until you connect your own API.
+
+### Docker Compose
+
+Use a recent Docker Compose v2 (2.24+). It runs Postgres with pgvector and builds the app from this checkout. These commands use a POSIX shell.
 
 ```bash
-git clone https://github.com/Nikoxx99/replyline.git && cd replyline
-pnpm install
-cp .env.example .env            # add your OPENAI_API_KEY (or ANTHROPIC_API_KEY + OpenAI embeddings)
-pnpm -s replyline secrets generate-key >> .env
-docker compose up -d db         # Postgres with pgvector
-pnpm replyline db migrate
+git clone https://github.com/Nikoxx99/replyline.git
+cd replyline
+umask 077
+touch .env
+# If Postgres already uses port 5432 on this computer, run this before init:
+# echo POSTGRES_PORT=55432 >> .env
+docker compose build app
+docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/app/.env" app replyline init
+docker compose up -d app
+docker compose exec app replyline doctor
 ```
 
-Create a tenant, load what it knows and, if you want, a menu:
+The file mount keeps the generated key on the host. Compose waits for Postgres and always uses port 5432 inside the network. For a different HTTP port, put `PORT=3100` in `.env` before running `init`. Run the printed curl on the host. For later commands use `docker compose exec app replyline …`.
+
+### npm package with pnpm
+
+Use Node.js 26+ and Postgres 16+ with pgvector. Ubuntu's bundled Corepack can fail to run pnpm 12. Use [pnpm's standalone installer](https://pnpm.io/installation) instead (`curl -fsSL https://get.pnpm.io/install.sh | sh -` on Linux), reopen your shell and check `node -v` and `pnpm -v`.
 
 ```bash
-pnpm replyline tenant create my-shop -n "My Shop" --instructions examples/instructions.md --language english
-export REPLYLINE_TENANT=my-shop
-pnpm replyline kb import examples/knowledge        # .md .txt .pdf .docx .html
-pnpm replyline kb crawl https://myshop.com/shipping --pages 20
-pnpm replyline flow import examples/flows/support.json --entry
-pnpm replyline chat --say "hi" --say "2" --say "Do you ship to Chicago?"
+mkdir my-bot && cd my-bot
+# If your database differs from postgres://replyline:replyline@localhost:5432/replyline,
+# export DATABASE_URL for every command, or set it in .env before init.
+pnpm dlx replyline init
+pnpm dlx replyline doctor
+pnpm dlx replyline serve
 ```
 
-Start the server (Chatwoot webhooks, HTTP API, web panel and the turn worker):
+Run the curl printed by `init` in another terminal. You should see “Hi Ana!” and four choices, including “Buy or get a quote”. Send a new `message.id` for each new message. Keep the same `conversation_id` to continue the chat.
+
+### What to keep
+
+- Back up `.env` securely and keep it out of git. Its `REPLYLINE_SECRET_KEY` decrypts the stored secrets. Restore the original key when moving an existing database.
+- Save the HTTP API key from the curl. Replyline stores only its hash. Running `init` again keeps your setup and key. To replace a lost API key, run `replyline tenant api-key my-shop`. This invalidates the previous key.
+- Automation can read `replyline init --json` (including `api_key` once, then `null`) and `replyline doctor --json`. Keep the first result out of logs. Doctor exits 1 when a check fails and includes a fix for each failure.
+- Before serving customers, choose [real providers](#models), set their keys and replace the sample tools, flow and documents. The fake provider is for testing. Stop and restart the server after editing `.env` (for Docker, run `docker compose up -d app`).
+
+From a checkout, import your own files in dependency order. The paths below are the bundled examples. Each tool referenced by a flow must exist first.
 
 ```bash
-pnpm serve
+replyline tool import examples/tools.json
+replyline flow import examples/flows/support.json --entry
+replyline kb import examples/knowledge
+# Optional, replace with a site you control:
+replyline kb crawl https://example.com/ --pages 1
+replyline chat --say hi --say 3 --say "12 blue mugs"
 ```
 
 ### With Chatwoot
 
-One command creates the bot in your Chatwoot account, puts it on your inboxes and stores its token and its signing secret (encrypted). It needs an administrator's access token (Chatwoot → Profile settings → Access token) once; it is never stored.
+Set `PUBLIC_URL` in `.env` to the address Chatwoot can reach, such as `https://bot.example.com`. Use your Chatwoot server URL and the account number from `/app/accounts/<id>`. Connect with an administrator's access token from **Profile settings → Access token**. Pass it via `CHATWOOT_API_TOKEN` or stdin. Replyline never stores the administrator token.
 
 ```bash
-export CHATWOOT_API_TOKEN=...      # or pipe it on stdin
-pnpm replyline chatwoot connect my-shop --url https://chat.myshop.com --account 1 \
-  --base-url https://bot.myshop.com --inboxes all
-pnpm replyline chatwoot status my-shop
+replyline chatwoot connect my-shop --url https://chat.example.com --account 1 --inboxes 4
+replyline chatwoot status my-shop
+replyline doctor
 ```
 
-Replyline answers conversations in **Pending** status and moves them to **Open** when it hands off. An agent gives a conversation back to the bot by setting it to Pending again. Prefer the Chatwoot UI? Create the bot in **Settings → Bots** with the URL from `tenant webhook my-shop` and pass its token with `tenant edit my-shop --bot-token ...`.
+Omit `--inboxes` in a terminal to choose from a list. In scripts or JSON mode, pass IDs such as `--inboxes 1,4`. Only `--inboxes all` selects every inbox. A local or private webhook address requires `--allow-local` and a network shared with Chatwoot. Doctor still flags private addresses. Status tries the bot token first. Standard Chatwoot restricts inbox assignments to user tokens, so keep the administrator token available for that check and unset it afterwards.
+
+The bot answers **Pending** conversations and moves them to **Open** on handoff. Set a conversation to Pending to give it back. To set up the bot manually, use **Settings → Bots** with the URL from `replyline tenant webhook my-shop` and store its token with `replyline tenant edit my-shop --bot-token ...`.
 
 ### With any other app
 
-```bash
-pnpm replyline tenant api-key my-shop     # prints the key once, with a curl example
-```
+Use the key returned by `init` as a bearer token. Keep it on your server. Replace the host below with your Replyline URL.
 
 ```bash
-curl -X POST https://bot.myshop.com/v1/tenants/my-shop/messages \
-  -H "Authorization: Bearer rlk_..." -H "Content-Type: application/json" \
-  -d '{"conversation_id": "user-42", "message": {"id": "m1", "text": "Hi!"}, "contact": {"name": "Ana"}}'
+curl -X POST https://bot.example.com/v1/tenants/my-shop/messages \
+  -H "Authorization: Bearer $REPLYLINE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"conversation_id":"user-43","message":{"id":"m1","text":"Hi!"},"contact":{"name":"Ana"}}'
 ```
 
-```json
-{
-  "conversation_id": "user-42",
-  "status": "bot",
-  "replies": [{ "text": "Hi Ana! How can we help you today?\n\n1. Track my order\n2. Ask a question", "options": [{ "title": "Track my order", "value": "Track my order" }, { "title": "Ask a question", "value": "Ask a question" }] }],
-  "actions": [],
-  "result": "answered"
-}
-```
+Read `replies` and present the menu options to the customer. See [the HTTP API channel](#the-http-api-channel) for handoffs and retries.
 
-See [The HTTP API channel](#the-http-api-channel) for the details.
+### Deploying the server
 
-With the global install, replace `pnpm replyline` with `replyline` and start the server with `replyline serve`.
+- **Compose and Coolify** — use the Compose file's `exec node dist/cli/index.js serve` after migrations so Node receives SIGTERM. Set the stop timeout to at least 60 seconds (Compose uses `stop_grace_period: 70s`). With an external database, supply its `DATABASE_URL` and remove the bundled database override. Store the same encryption key on every replica.
+- **Plain Docker** — the image starts Node directly. Run `docker run --rm --env-file .env ghcr.io/nikoxx99/replyline replyline db migrate` first, then `docker run --stop-timeout 70 --env-file .env -p 3000:3000 ghcr.io/nikoxx99/replyline`. The database must be reachable from the container.
+- **Kubernetes** — run migrations in a Job or init container. Use the image command or end your shell wrapper with `exec node dist/cli/index.js serve`. Set `terminationGracePeriodSeconds: 70`.
+- **Connections** — budget for peak replicas during rollout. Keep `replicas × (DB_POOL_MAX + DB_LOCK_POOL_MAX) < max_connections − 10`. The defaults are 15 + 20 per replica, so a database with 100 connections has room for two replicas at those settings. PgBouncer must use **session mode** because the conversation locks belong to a Postgres session.
 
 ## Menu flows
 
@@ -229,7 +239,7 @@ The response carries `replies` (with `options` for menus), `status` (`bot`, `hum
 
 ## Reliability
 
-- **Nothing is lost between the webhook and the answer.** The message, its attachments and its turn are stored before Chatwoot gets its 200. If that fails, Chatwoot gets a 500 and retries (and opens the conversation for people after its last try).
+- **Webhook delivery.** Replyline stores the message, attachments and turn before returning 200. Chatwoot retries only HTTP 429 and 500, three times, three seconds apart. It does not retry a 502, 503, timeout or connection refusal. On failure it normally opens a Pending conversation for a person unless the account enables `keep_pending_on_bot_failure`.
 - **Turns survive crashes and deploys.** The instance that received the message answers it right away; a worker in every instance picks up turns left behind, with a lease so no two instances answer the same turn. `serve` finishes the turns in progress on SIGTERM.
 - **Retries, then a person.** A failed turn (model, tool or Chatwoot error) is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why.
 - **Scales out.** Run as many instances as you need against the same Postgres: bursts, turns and migrations coordinate through it.
@@ -352,12 +362,14 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 
 | Command | What it does |
 |---|---|
+| `init [--json]` | Sets up the sample business and prints a first HTTP request |
+| `doctor [--json]` | Checks Node, Postgres, migrations, keys, providers, public URL and Chatwoot |
 | `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
 | `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
 | `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
 | `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
 | `tenant api-key <slug>` | Creates the key for the HTTP API channel |
-| `chatwoot connect <slug> --url --account [--inboxes] [--base-url]` | Creates or updates the bot in Chatwoot, assigns inboxes and stores its token and signing secret |
+| `chatwoot connect <slug> --url --account [--inboxes] [--base-url] [--allow-local]` | Creates or updates the bot in Chatwoot, assigns the chosen inboxes and stores its token and signing secret |
 | `chatwoot status <slug>` | Which inboxes have the bot |
 | `flow schema / validate / import / list / show / test / entry / enable / disable / rm` | Menu flows (see [Menu flows](#menu-flows)) |
 | `chat [--say ...]` | Talks to the tenant end to end (flows, agent, tools, handoffs) |

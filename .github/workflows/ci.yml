@@ -13,7 +13,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
+    services: &postgres
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -38,3 +38,20 @@ jobs:
       - run: pnpm build
       - run: node dist/cli/index.js --help && node dist/cli/index.js secrets generate-key >/dev/null
       - run: pnpm smoke
+
+  onboarding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services: *postgres
+    env:
+      DATABASE_URL: postgres://replyline:replyline@localhost:5432/replyline_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node --test test/onboarding.test.mjs

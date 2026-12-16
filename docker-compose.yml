@@ -8,7 +8,7 @@ services:
       POSTGRES_DB: replyline
     ports:
       # Only this machine: the default password is for local development.
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - replyline-db:/var/lib/postgresql/data
     healthcheck:
@@ -19,16 +19,27 @@ services:
 
   app:
     build: .
-    restart: unless-stopped
-    env_file: .env
+    stop_grace_period: 70s
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgres://replyline:replyline@db:5432/replyline
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:${PORT:-3000}"
     depends_on:
       db:
         condition: service_healthy
-    command: ["sh", "-c", "node dist/cli/index.js db migrate && node dist/cli/index.js serve"]
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -z "$$REPLYLINE_SECRET_KEY" ]; then
+          echo 'Missing REPLYLINE_SECRET_KEY. For a new database run: docker compose run --rm app replyline secrets generate-key >> .env. Otherwise restore the original key in .env.' >&2
+          exit 1
+        fi
+        node dist/cli/index.js db migrate
+        exec node dist/cli/index.js serve
 
 volumes:
   replyline-db:

@@ -69,14 +69,16 @@ export function parseHandoff(text: string): { category: HandoffCategory; reason:
 export const answer = (tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> =>
   withTenant(tenant, async () => {
     // Search with the question plus a bit of history, so "and how much is it?" makes sense.
-    const lastUser = history.filter((m) => m.role === "user").slice(-2).map((m) => m.content).join(" ");
-    const q = `${lastUser} ${question}`.trim();
+    const recent = history.map((m) => ({ ...m, content: m.content.slice(-4_000) }));
+    const current = question.slice(-20_000);
+    const lastUser = recent.filter((m) => m.role === "user").slice(-2).map((m) => m.content).join(" ");
+    const q = `${lastUser} ${current}`.trim();
     const [hits, tools] = opts.tools !== undefined
       ? [await search(tenant.id, q), opts.tools]
       : await Promise.all([search(tenant.id, q), listTools(tenant.id, true)]);
     const { text, tools: trace } = await respond(
       buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions),
-      [...history, { role: "user", content: question }],
+      [...recent, { role: "user", content: current }],
       toToolSet(tools, opts.tool, opts.run),
     );
     const handoff = parseHandoff(text);

@@ -37,6 +37,7 @@ const server = createServer(async (req, res) => {
   };
   if (url.startsWith("/api/v1/")) {
     calls.push({ method: req.method!, url, body });
+    if (req.method === "GET" && /\/conversations\/\d+$/.test(url)) return json(200, { custom_attributes: { plan: "gold" } });
     if (url.endsWith("/agent_bots") && req.method === "GET") return json(200, []);
     if (url.endsWith("/agent_bots") && req.method === "POST") {
       return json(200, { id: 9, name: body.name, outgoing_url: body.outgoing_url, access_token: "bot-from-connect", secret: "hmac-from-connect" });
@@ -114,7 +115,8 @@ test("a WhatsApp conversation walks the menu with buttons, a question, a tool an
   const out = replies(100).slice(-2).map((c) => c.body.content);
   assert.equal(out[0], "Order 4521: in transit. Tracking: TRK-4521.");
   assert.match(out[1], /^Anything else\?/);
-  assert.ok(posted(100).some((c) => c.url.endsWith("/custom_attributes") && c.body.custom_attributes.order_number === "4521"));
+  assert.ok(posted(100).some((c) => c.url.endsWith("/custom_attributes") && c.body.custom_attributes.order_number === "4521"
+    && c.body.custom_attributes.plan === "gold"));
 
   // A question beside the menu: the AI agent answers it and the menu stays.
   await handleEvent(tenant, wa(100, "do you ship to Canada?"));
@@ -367,10 +369,29 @@ test("tools: server-bound parameters, no path tricks and no cross-site redirects
   assert.match(await runTool(away, {}), /redirected to another site/);
 });
 
+test("chatwoot connect validates the account, webhook and inbox choice before writing", async () => {
+  calls.length = 0;
+  const connect = (...args: string[]) => promisify(execFile)(process.execPath, [
+    "--import", "tsx", "src/cli/index.ts", "chatwoot", "connect", slug, "--url", mock, "--json", ...args,
+  ], { env: { ...process.env, CHATWOOT_API_TOKEN: "admin-token" } });
+  const fails = (pattern: RegExp) => (e: any) => {
+    assert.equal(e.code, 1);
+    assert.match(JSON.parse(e.stderr).error.message, pattern);
+    return true;
+  };
+  await assert.rejects(connect(), fails(/\/app\/accounts\/<id>/));
+  for (const url of [mock, "http://localhost", "http://[::1]", "http://192.168.0.5"]) {
+    await assert.rejects(connect("--account", "1", "--base-url", url, "--inboxes", "all"), fails(/--allow-local/));
+  }
+  await assert.rejects(connect("--account", "1", "--base-url", mock, "--allow-local"), fails(/WhatsApp.*--inboxes 1/));
+  await assert.rejects(connect("--account", "1", "--base-url", mock, "--allow-local", "--inboxes", "8"), fails(/--inboxes 1/));
+  assert.ok(calls.every((c) => c.method === "GET"));
+});
+
 test("`chatwoot connect` creates the bot, puts it on the inboxes and stores its token and signing secret", async () => {
   calls.length = 0;
   const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/cli/index.ts", "chatwoot", "connect", slug,
-    "--url", mock, "--account", "1", "--base-url", "https://bot.example.com", "--json"], {
+    "--url", mock, "--account", "1", "--base-url", "https://bot.example.com", "--inboxes", "1", "--json"], {
     env: { ...process.env, CHATWOOT_API_TOKEN: "admin-token" },
   });
   const out = JSON.parse(stdout);
@@ -385,4 +406,8 @@ test("`chatwoot connect` creates the bot, puts it on the inboxes and stores its 
   const raw = await query("SELECT chatwoot_bot_token, chatwoot_hmac_secret FROM tenants WHERE id=$1", [tenant.id]);
   assert.match(raw.rows[0].chatwoot_bot_token, /^pq1:/);
   assert.match(raw.rows[0].chatwoot_hmac_secret, /^pq1:/);
+  const status = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/cli/index.ts", "chatwoot", "status", slug, "--json"], {
+    env: { ...process.env, CHATWOOT_API_TOKEN: "" },
+  });
+  assert.equal(JSON.parse(status.stdout).inboxes[0].name, "WhatsApp");
 });

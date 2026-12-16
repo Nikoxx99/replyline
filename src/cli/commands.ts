@@ -2,20 +2,20 @@
 // Every command that prints data takes --json so people and AI assistants can drive Replyline alike.
 // Lazy-loaded on demand so `--help`, `secrets generate-key`, and `serve` stay minimal.
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, mkdtempSync } from "node:fs";
-import { join, extname } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
-import { closeDb, migrate } from "../core/db.js";
+import { closeDb } from "../core/db.js";
 import { config } from "../core/config.js";
 import { resolveTenant, createTenant, updateTenant, updateSettings, listTenants, getTenant, rotatePanelToken, setSearchLanguage, rotateApiKey, type Tenant } from "../core/tenants.js";
 import { addDocument, updateDocument, deleteDocument, listDocuments, getDocument, search, upsertDocument } from "../core/knowledge.js";
 import { listFaqs, approveFaq, rejectFaq, learnFromConversation } from "../core/learning.js";
 import { saveMessage } from "../core/conversations.js";
 import { answer, classifyOption } from "../core/agent.js";
-import { loadFile, parseMarkdown, crawl, fetchPage, SUPPORTED_EXTENSIONS } from "../core/ingest.js";
-import { addTool, listTools, getTool, deleteTool, setToolActive, runTool, parseParam, parseHeader, parseBinding, maskHeaders, type AgentTool, type ToolInput, type ToolParam } from "../core/tools.js";
+import { loadFile, parseMarkdown, fetchPage } from "../core/ingest.js";
+import { addTool, listTools, getTool, deleteTool, setToolActive, runTool, parseParam, parseHeader, parseBinding, maskHeaders, type AgentTool, type ToolParam } from "../core/tools.js";
 import { addCase, listCases, deleteCase, runEvals, listRuns, parseCasesFile, caseToFile } from "../core/evals.js";
 import { getMetrics, CATEGORY_LABELS, pct } from "../core/metrics.js";
 import { currentPrivateKey, formatPublicKey, hasKey } from "../core/secrets.js";
@@ -24,6 +24,11 @@ import { checkFlow, deleteFlow, flowJsonSchema, getFlow, listFlows, saveFlow, se
 import { handleApiMessage } from "../channels/api.js";
 import { ChatwootAdmin, ChatwootClient } from "../channels/chatwoot.js";
 import { budgetOf, budgetShare, dailyUsage, hasLimit, monthUsage, overBudget, pricesOf, withTenant, type Budget } from "../core/budget.js";
+import { cliError, migrateWhenReady } from "./database.js";
+import { apiRequest, init } from "./init.js";
+import { doctor } from "./doctor.js";
+import { importKnowledge, importTools } from "./imports.js";
+import { checkPublicUrl, chooseInboxes, inboxStatus, serverUrl, statusHelp } from "./chatwoot.js";
 
 type OptsSpec = NonNullable<ParseArgsConfig["options"]>;
 type Ctx = { args: string[]; tenant: () => Promise<Tenant>; target?: string };
@@ -40,7 +45,10 @@ const NO_KEY = "REPLYLINE_SECRET_KEY is not set. Create one with: replyline secr
 const withMaskedHeaders = (x: AgentTool) => ({ ...x, headers: hasKey() ? maskHeaders(x.headers) : {} });
 const need = (p: string[], i: number, name: string) => { if (!p[i]) throw new Error(`Missing required argument <${name}>.`); return p[i]; };
 const numOpt = (v: unknown, def?: number) => (v === undefined ? def : Number(v));
-const readJson = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (e: any) { throw new Error(`${file} is not valid JSON: ${e.message}`); } };
+const readJson = (file: string): unknown => {
+  const text = readFileSync(file, "utf8");
+  try { return JSON.parse(text); } catch (e: any) { throw new Error(`${file} is not valid JSON: ${e.message}`); }
+};
 
 /** Compact option spec: "n:name flag? repeat*" (? = boolean, * = multiple string, s:name = short). */
 function parse(args: string[], spec = "", req: string[] = []) {
@@ -116,30 +124,38 @@ const toggle = (fn: (tid: string, id: string, active: boolean) => Promise<unknow
   async ({ args, tenant }: Ctx) => { const id = need(parse(args).p, 0, "id"); await fn((await tenant()).id, id, active); console.log(`${fmt(id)} ${active ? "enabled" : "disabled"}.`); };
 
 const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
+  init: async ({ args, target }) => { await init(Boolean(parse(args).v.json), target); },
+  doctor: async ({ args }) => { await doctor(Boolean(parse(args).v.json)); },
   "db migrate": async ({ args }) => {
-    parse(args);
-    const applied = await migrate();
-    console.log(applied.length ? `Migrations applied: ${applied.join(", ")}` : "The database is up to date.");
-    if (hasKey()) {
-      const r = await reencryptAll();
-      if (r.tenantFields || r.tools) console.log(`Encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")}.`);
-    } else {
-      const n = await countPlaintext();
-      if (n) console.warn(`Warning: ${plural(n, "secret")} stored in plain text. Set REPLYLINE_SECRET_KEY and run: replyline secrets encrypt`);
-    }
+    const json = Boolean(parse(args).v.json);
+    const applied = await migrateWhenReady(json);
+    const encrypted = hasKey() ? await reencryptAll() : null;
+    const plaintext = encrypted ? 0 : await countPlaintext();
+    print(json, { applied, encrypted, plaintext }, () => {
+      console.log(applied.length ? `Migrations applied: ${applied.join(", ")}` : "The database is up to date.");
+      if (encrypted && (encrypted.tenantFields || encrypted.tools)) console.log(`Encrypted ${plural(encrypted.tenantFields, "tenant secret")} and ${plural(encrypted.tools, "tool header set")}.`);
+      if (plaintext) console.warn(`Warning: ${plural(plaintext, "secret")} stored in plain text. Set REPLYLINE_SECRET_KEY and run: replyline secrets encrypt`);
+    });
   },
   // ---------------- secrets ----------------
-  "secrets public-key": async ({ args }) => { parse(args); requireKey(); console.log(formatPublicKey(currentPrivateKey().public)); },
+  "secrets public-key": async ({ args }) => {
+    const { v } = parse(args); requireKey();
+    const key = formatPublicKey(currentPrivateKey().public);
+    print(Boolean(v.json), { REPLYLINE_PUBLIC_KEY: key }, () => console.log(key));
+  },
   "secrets status": async ({ args }) => {
-    parse(args);
-    console.log(hasKey() ? "REPLYLINE_SECRET_KEY: set" : process.env.REPLYLINE_PUBLIC_KEY ? "REPLYLINE_PUBLIC_KEY: set (encrypt only)" : "No key set");
+    const { v } = parse(args);
     if (hasKey()) currentPrivateKey();
-    console.log(`Secrets in plain text: ${await countPlaintext()}`);
+    const plaintext = await countPlaintext();
+    print(Boolean(v.json), { private_key: hasKey(), public_key: Boolean(process.env.REPLYLINE_PUBLIC_KEY), plaintext }, () => {
+      console.log(hasKey() ? "REPLYLINE_SECRET_KEY: set" : process.env.REPLYLINE_PUBLIC_KEY ? "REPLYLINE_PUBLIC_KEY: set (encrypt only)" : "No key set");
+      console.log(`Secrets in plain text: ${plaintext}`);
+    });
   },
   "secrets encrypt": async ({ args }) => {
-    parse(args); requireKey();
+    const { v } = parse(args); requireKey();
     const r = await reencryptAll();
-    console.log(`Encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")}.`);
+    print(Boolean(v.json), r, () => console.log(`Encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")}.`));
   },
   "secrets rotate": async ({ args }) => {
     const { v } = parse(args, "old-key-file"); requireKey();
@@ -147,7 +163,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const old = v["old-key-file"] ? readFileSync(v["old-key-file"], "utf8").trim() : process.env.REPLYLINE_OLD_SECRET_KEY?.trim();
     if (!old) throw new Error("Pass the previous key with --old-key-file <path> or REPLYLINE_OLD_SECRET_KEY.");
     const r = await reencryptAll([old]);
-    console.log(`Re-encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")} with the new key.`);
+    print(Boolean(v.json), r, () => console.log(`Re-encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")} with the new key.`));
   },
   // ---------------- tenants ----------------
   "tenant create": async ({ args }) => {
@@ -156,7 +172,8 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       slug: need(p, 0, "slug"), name: v.name, chatwootUrl: v["chatwoot-url"], accountId: numOpt(v.account),
       botToken: v["bot-token"], systemPrompt: v.instructions ? readFileSync(v.instructions, "utf8") : undefined, searchLanguage: v.language ?? "simple",
     });
-    console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${baseUrl()}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`);
+    const webhook = `${baseUrl()}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`;
+    print(Boolean(v.json), { name: t.name, slug: t.slug, webhook }, () => console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${webhook}`));
   },
   "tenant edit": async ({ args }) => {
     const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds handoff-message handoff-team handoff-labels handoff-priority inboxes skip-labels no-human-takeover? human-takeover? max-bot-turns");
@@ -176,7 +193,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     };
     if (Object.values(settings).some((x) => x !== undefined)) t = await updateSettings(slug, settings);
     if (v.language) t = await setSearchLanguage(slug, v.language);
-    console.log(`Tenant "${t.name}" updated.`);
+    print(Boolean(v.json), { name: t.name, slug: t.slug }, () => console.log(`Tenant "${t.name}" updated.`));
   },
   "tenant list": async ({ args }) => {
     const { v } = parse(args), rows = await listTenants();
@@ -184,11 +201,20 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       (t) => `${t.slug.padEnd(20)} ${t.name}  ${t.search_language}  ${t.chatwoot_url ?? "(no Chatwoot)"}`,
       rows.map(({ id, slug, name, chatwoot_url, chatwoot_account_id, search_language, settings }) => ({ id, slug, name, chatwoot_url, chatwoot_account_id, search_language, settings })));
   },
-  "tenant webhook": async ({ args }) => { const { v, p } = parse(args, "base-url"), t = await getTenant(need(p, 0, "slug")); console.log(`${baseUrl(v["base-url"])}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`); },
-  "tenant panel": async ({ args }) => { const { v, p } = parse(args, "base-url"), slug = need(p, 0, "slug"); console.log(`${baseUrl(v["base-url"])}/panel/${slug}?token=${await rotatePanelToken(slug)}`); },
+  "tenant webhook": async ({ args }) => {
+    const { v, p } = parse(args, "base-url"), t = await getTenant(need(p, 0, "slug"));
+    const webhook = `${baseUrl(v["base-url"])}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`;
+    print(Boolean(v.json), { webhook }, () => console.log(webhook));
+  },
+  "tenant panel": async ({ args }) => {
+    const { v, p } = parse(args, "base-url"), slug = need(p, 0, "slug");
+    const url = `${baseUrl(v["base-url"])}/panel/${slug}?token=${await rotatePanelToken(slug)}`;
+    print(Boolean(v.json), { url }, () => console.log(url));
+  },
   "tenant api-key": async ({ args }) => {
     const { v, p } = parse(args, "base-url"), slug = need(p, 0, "slug"), key = await rotateApiKey(slug);
-    console.log(`API key (shown once): ${key}\n\ncurl -X POST ${baseUrl(v["base-url"])}/v1/tenants/${slug}/messages \\\n  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '{"conversation_id": "user-42", "message": {"id": "m1", "text": "Hi!"}}'`);
+    const curl = apiRequest(baseUrl(v["base-url"]), slug, key);
+    print(Boolean(v.json), { api_key: key, curl }, () => console.log(`API key (shown once): ${key}\n\n${curl}`));
   },
   // ---------------- knowledge ----------------
   "kb add": async ({ args, tenant }) => {
@@ -204,28 +230,12 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     console.log(`Added ${short(r.id)} (${plural(r.chunks, "chunk")}).`);
   },
   "kb import": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "tags"), t = await tenant(), folder = need(p, 0, "folder");
-    const files = readdirSync(folder).filter((f) => SUPPORTED_EXTENSIONS.includes(extname(f).toLowerCase()) && statSync(join(folder, f)).isFile());
-    let failed = 0;
-    for (const f of files) {
-      try {
-        const doc = await loadFile(join(folder, f));
-        if (!doc.content) throw new Error("no text");
-        // Exported files start with the 8-char document id, so re-importing updates the same document.
-        const r = await upsertDocument(t.id, { ...doc, tags: list(v.tags), source: "file", sourceRef: join(folder, f), idPrefix: f.match(/^([0-9a-f]{8})-/)?.[1] });
-        console.log(`${short(r.id)}  ${STATUS[r.status].padEnd(10)} ${doc.title}`);
-      } catch (e: any) { failed++; console.error(`Could not read ${f}: ${e.message ?? e}`); }
-    }
-    console.log(`${plural(files.length - failed, "document")} processed${failed ? `, ${failed} failed` : ""}.`);
+    const { v, p } = parse(args, "tags");
+    await importKnowledge(await tenant(), need(p, 0, "folder"), list(v.tags), Boolean(v.json));
   },
   "kb crawl": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "pages tags"), t = await tenant();
-    const pages = await crawl(need(p, 0, "url"), Math.max(1, Math.min(numOpt(v.pages, 1)!, 500)), (x) => { if ("error" in x) console.error(`Could not read ${x.url}: ${x.error}`); });
-    for (const pg of pages) {
-      const r = await upsertDocument(t.id, { title: pg.title, content: pg.content, tags: list(v.tags) ?? ["web"], source: "web", sourceRef: pg.url });
-      console.log(`${short(r.id)}  ${STATUS[r.status].padEnd(10)} ${pg.title}  ${pg.url}`);
-    }
-    console.log(`${plural(pages.length, "page")} in the knowledge base.`);
+    const { v, p } = parse(args, "pages tags");
+    await importKnowledge(await tenant(), need(p, 0, "url"), list(v.tags), Boolean(v.json), numOpt(v.pages, 1));
   },
   "kb refresh": async ({ args, tenant }) => {
     parse(args);
@@ -295,15 +305,8 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     console.log(`Tool ${tl.name} is ready. Try it with: replyline tool test ${tl.name}`);
   },
   "tool import": async ({ args, tenant }) => {
-    const t = await tenant(), data = readJson(need(parse(args).p, 0, "file")), items: any[] = Array.isArray(data) ? data : [data];
-    for (const it of items) {
-      const input: ToolInput = {
-        name: it.name, description: it.description, method: String(it.method ?? "GET").toUpperCase() as "GET" | "POST", url: it.url, headers: it.headers ?? {},
-        parameters: (it.parameters ?? []).map((x: any) => typeof x === "string" ? parseParam(x) : { name: x.name, type: x.type ?? "string", description: x.description ?? x.name, required: x.required ?? true, ...(x.from ? { from: x.from } : {}) }),
-      };
-      const r = await addTool(t.id, input); console.log(`${r.name}  ${r.method} ${r.url}`);
-    }
-    console.log(`${plural(items.length, "tool")} imported.`);
+    const { v, p } = parse(args);
+    await importTools(await tenant(), readJson(need(p, 0, "file")), Boolean(v.json));
   },
   "tool list": async ({ args, tenant }) => {
     const { v } = parse(args);
@@ -471,20 +474,19 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   // ---------------- Chatwoot ----------------
   "chatwoot connect": async ({ args }) => {
-    const { v, p } = parse(args, "url account inboxes base-url name status-webhook?", ["url", "account"]);
-    const slug = need(p, 0, "slug"), account = Number(v.account), botName = v.name ?? "Replyline", inboxesOpt = v.inboxes ?? "all";
-    const t = await getTenant(slug), admin = new ChatwootAdmin(v.url, account, await adminToken()), b = baseUrl(v["base-url"]);
+    const { v, p } = parse(args, "url account inboxes base-url name status-webhook? allow-local?", ["url"]);
+    const slug = need(p, 0, "slug"), account = Number(v.account), botName = v.name ?? "Replyline";
+    if (!Number.isSafeInteger(account) || account < 1) throw new Error("Pass --account <id>. Find the number in your Chatwoot URL after /app/accounts/<id>.");
+    const url = serverUrl(v.url, "--url");
+    const b = await checkPublicUrl(baseUrl(v["base-url"]), Boolean(v["allow-local"]));
+    const t = await getTenant(slug), admin = new ChatwootAdmin(url, account, await adminToken());
     const hook = `${b}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`;
-    if (/localhost|127\.0\.0\.1/.test(hook)) console.error("Warning: the webhook URL points to localhost; Chatwoot cannot reach it. Use --base-url or PUBLIC_URL.");
+    const { inboxes, wanted, all } = await chooseInboxes(admin, v.inboxes, Boolean(v.json));
     const bots = await admin.agentBots();
     let bot: any = bots.find((x) => x.outgoing_url?.startsWith(`${b}/webhooks/chatwoot/${t.slug}?`)) ?? bots.find((x) => x.name === botName && x.outgoing_url?.includes(`/webhooks/chatwoot/${t.slug}`));
     bot = bot ? await admin.updateAgentBot(bot.id, { outgoing_url: hook, name: botName }) : await admin.createAgentBot(botName, "Replyline: AI agent and menu flows", hook);
     const full: any = bot.access_token ? bot : await admin.agentBot(bot.id);
     if (!full.access_token) throw new Error("Chatwoot did not return the bot's access token: the token must belong to an account administrator.");
-    const inboxes = await admin.inboxes();
-    const wanted = inboxesOpt === "all" ? inboxes.map((i) => i.id) : String(inboxesOpt).split(",").map((x) => Number(x.trim()));
-    const unknown = wanted.filter((id) => !inboxes.some((i) => i.id === id));
-    if (unknown.length) throw new Error(`Unknown inbox ids: ${unknown.join(", ")}. Available: ${inboxes.map((i) => `${i.id} (${i.name})`).join(", ")}`);
     for (const id of wanted) await admin.setInboxBot(id, bot.id);
     let webhook: string | undefined;
     if (v["status-webhook"]) {
@@ -492,8 +494,8 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       if (ex) await admin.updateWebhook(ex.id, hook, ["conversation_status_changed"]); else await admin.createWebhook(hook, ["conversation_status_changed"]);
       webhook = ex ? "updated" : "created";
     }
-    await updateTenant(slug, { chatwoot_url: v.url.replace(/\/$/, ""), chatwoot_account_id: account, chatwoot_bot_token: full.access_token, chatwoot_hmac_secret: full.secret ?? null });
-    if (inboxesOpt !== "all") await updateSettings(slug, { inboxes: wanted });
+    await updateTenant(slug, { chatwoot_url: url, chatwoot_account_id: account, chatwoot_bot_token: full.access_token, chatwoot_hmac_secret: full.secret ?? null });
+    await updateSettings(slug, { inboxes: all ? null : wanted });
     const result = {
       bot: { id: bot.id, name: bot.name },
       inboxes: wanted.map((id) => inboxes.find((i) => i.id === id)!).map((i) => ({ id: i.id, name: i.name, channel: i.channel_type })),
@@ -507,10 +509,10 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     });
   },
   "chatwoot status": async ({ args }) => {
+    if (args.includes("--help") || args.includes("-h")) console.log(statusHelp);
     const { v, p } = parse(args), slug = need(p, 0, "slug"), t = await getTenant(slug);
     if (!t.chatwoot_url || !t.chatwoot_account_id) throw new Error(`Tenant "${slug}" is not connected. Run: replyline chatwoot connect ${slug} --url ... --account ...`);
-    const admin = new ChatwootAdmin(t.chatwoot_url, t.chatwoot_account_id, await adminToken());
-    const rows = await Promise.all((await admin.inboxes()).map(async (i) => ({ id: i.id, name: i.name, channel: i.channel_type, bot: (await admin.inboxBot(i.id))?.name ?? null })));
+    const rows = await inboxStatus(t, adminToken);
     print(Boolean(v.json), { signed_webhooks: Boolean(t.chatwoot_hmac_secret), inboxes: rows }, () => {
       for (const r of rows) console.log(`${String(r.id).padStart(5)}  ${r.name.padEnd(28)} ${r.channel.padEnd(24)} ${r.bot ?? "(no bot)"}`);
       console.log(t.chatwoot_hmac_secret ? "\nWebhooks are signed." : "\nWebhooks are not signed (Chatwoot older than 4.13, or not connected with `chatwoot connect`).");
@@ -656,8 +658,8 @@ export async function runCli(argv: string[], globalTenant?: string) {
     }
   } catch (e: any) {
     // With --json, errors are JSON too, so scripts and AI assistants can read them.
-    if (wantsJson) console.error(JSON.stringify({ error: { message: String(e.message ?? e) } }));
-    else console.error(`Error: ${e.message ?? e}`);
+    if (wantsJson) console.error(JSON.stringify({ error: { message: cliError(e) } }));
+    else console.error(`Error: ${cliError(e)}`);
     process.exitCode = 1;
   } finally {
     await closeDb().catch(() => {});

@@ -19,14 +19,15 @@ async function call(base: string, token: string, method: string, path: string, b
     let res: Response;
     try {
       res = await fetch(url, {
-        method, signal: AbortSignal.timeout(15_000),
+        method, signal: AbortSignal.timeout(15_000), redirect: "error",
         // Chatwoot takes the token in api_access_token (and as Bearer in recent versions).
         headers: { "Content-Type": "application/json", api_access_token: token, Authorization: `Bearer ${token}` },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (e: any) {
       if (retrySafe && attempt < 2) { await sleep(400 * 2 ** attempt); continue; }
-      throw new ChatwootError(`Chatwoot ${method} ${path} failed: ${e?.name === "TimeoutError" ? "timed out" : e?.message ?? e}`, 0);
+      const reason = e?.name === "TimeoutError" ? "timed out" : e?.cause?.code || e?.cause?.message || e?.message;
+      throw new ChatwootError(`Chatwoot ${method} ${url} failed: ${reason}. Check the server URL and network.`, 0);
     }
     if ((res.status === 429 || (retrySafe && res.status >= 500)) && attempt < 2) {
       const after = Number(res.headers.get("retry-after"));
@@ -34,7 +35,12 @@ async function call(base: string, token: string, method: string, path: string, b
       continue;
     }
     const text = await res.text();
-    if (!res.ok) throw new ChatwootError(`Chatwoot ${method} ${path} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
+    if (!res.ok) {
+      // Error pages can echo submitted webhook secrets. Retain only the known authorization distinction.
+      const reason = /Access to this endpoint is not authorized for bots/i.test(text)
+        ? "This endpoint is not authorized for bots." : res.statusText;
+      throw new ChatwootError(`Chatwoot ${method} ${url} returned ${res.status}: ${reason}`, res.status);
+    }
     try { return text ? JSON.parse(text) : {}; } catch { return {}; }
   }
 }
@@ -77,13 +83,24 @@ export class ChatwootClient {
   /** Shows "typing..." to the customer while the agent thinks. Best effort. */
   typing(id: number, on: boolean) { return this.req("POST", `/conversations/${id}/toggle_typing_status`, { typing_status: on ? "on" : "off" }, true).catch(() => {}); }
 
-  /**
-   * Adds and removes labels, keeping the ones the conversation already has. Pass the current labels
-   * (the webhook carries them) to save a call; bot tokens can read labels only on Chatwoot 4.15+.
-   */
+  // Chatwoot replaces the entire field. Only use the webhook snapshot when an older
+  // Chatwoot denies bot reads. A failed or malformed read must never erase newer values.
+  private async readCurrent<T>(path: string, select: (data: any) => T, snapshot?: T): Promise<T> {
+    try {
+      return select(await this.req("GET", path));
+    } catch (e) {
+      if (snapshot !== undefined && e instanceof ChatwootError && (e.status === 401 || e.status === 403)) return snapshot;
+      throw e;
+    }
+  }
+
   async updateLabels(id: number, add: string[] = [], remove: string[] = [], current?: string[]) {
     if (!add.length && !remove.length) return;
-    const now = current ?? listOf(await this.req("GET", `/conversations/${id}/labels`));
+    const now = await this.readCurrent(`/conversations/${id}/labels`, (data) => {
+      const labels = Array.isArray(data) ? data : data?.payload;
+      if (!Array.isArray(labels)) throw new Error("Chatwoot returned invalid conversation labels.");
+      return labels;
+    }, current);
     await this.req("POST", `/conversations/${id}/labels`, { labels: [...new Set([...now, ...add])].filter((l) => !remove.includes(l)) }, true);
   }
 
@@ -96,8 +113,14 @@ export class ChatwootClient {
    * Merges custom attributes into the conversation's own (`current` comes from the webhook).
    * Bot tokens cannot update contacts, so what a flow captures is stored on the conversation.
    */
-  async setConversationAttributes(id: number, attrs: Record<string, unknown>, current: Record<string, unknown> = {}) {
-    if (Object.keys(attrs).length) await this.req("POST", `/conversations/${id}/custom_attributes`, { custom_attributes: { ...current, ...attrs } }, true);
+  async setConversationAttributes(id: number, attrs: Record<string, unknown>, current?: Record<string, unknown>) {
+    if (!Object.keys(attrs).length) return;
+    const now = await this.readCurrent(`/conversations/${id}`, (data) => {
+      const values = data?.custom_attributes;
+      if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Chatwoot returned invalid conversation attributes.");
+      return values;
+    }, current);
+    await this.req("POST", `/conversations/${id}/custom_attributes`, { custom_attributes: { ...now, ...attrs } }, true);
   }
 
   /** Messages of a conversation. Needs a person's access token: Chatwoot never lets bot tokens list messages. */
@@ -109,7 +132,13 @@ export class ChatwootAdmin {
   private readonly base: string;
   constructor(url: string, accountId: number, private token: string) { this.base = `${url.replace(/\/$/, "")}/api/v1/accounts/${accountId}`; }
   private req(method: string, path: string, body?: unknown) { return call(this.base, this.token, method, path, body, method !== "POST"); }
-  async inboxes(): Promise<{ id: number; name: string; channel_type: string }[]> { return listOf(await this.req("GET", "/inboxes")); }
+  async inboxes(): Promise<{ id: number; name: string; channel_type: string }[]> {
+    const data = await this.req("GET", "/inboxes");
+    if (!Array.isArray(data) && !Array.isArray(data.payload)) {
+      throw new ChatwootError(`Expected a Chatwoot inbox list at ${this.base}/inboxes. Check --url and --account.`, 200);
+    }
+    return listOf(data);
+  }
   async agentBots(): Promise<{ id: number; name: string; outgoing_url: string; access_token?: string }[]> { return listOf(await this.req("GET", "/agent_bots")); }
   agentBot(id: number) { return this.req("GET", `/agent_bots/${id}`); }
   createAgentBot(name: string, description: string, outgoing_url: string) { return this.req("POST", "/agent_bots", { name, description, outgoing_url }); }
