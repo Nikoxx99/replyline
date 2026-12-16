@@ -1,4 +1,7 @@
-// Menu flows: deterministic JSON graphs with validation, storage, sessions and a pure step engine.
+// Menu flows: deterministic chatbots ("1. Orders, 2. Sales...") that run before, beside or instead of the AI agent.
+// A flow is a JSON graph of nodes. The engine is pure: it takes the session and the customer's input and returns
+// what to send, what to change in Chatwoot and what happens next. The caller delivers it, so the same engine
+// runs in production, in `replyline flow test` and in the tests.
 import { query } from "./db.js";
 import { validateSchema, type JsonSchema } from "./schema.js";
 import type { SelectItem, Priority } from "../channels/chatwoot.js";
@@ -116,6 +119,7 @@ const FLOW_SCHEMA: JsonSchema = {
   }, ["id", "start", "nodes"]),
 };
 
+/** JSON Schema of a flow, so editors and AI assistants can write valid flows. */
 export const flowJsonSchema = () => FLOW_SCHEMA;
 
 const nextsOf = (n: Node): string[] => {
@@ -131,6 +135,7 @@ const nextsOf = (n: Node): string[] => {
 
 export type FlowCheck = { flow?: Flow; errors: string[]; warnings: string[] };
 
+/** Validates a flow: shape, links between nodes, unreachable nodes, button limits and tool names. */
 export function checkFlow(input: unknown, opts: { tools?: string[] } = {}): FlowCheck {
   const parsed = validateSchema<Flow>(FLOW_SCHEMA, input);
   if (!parsed.success) return { errors: parsed.error.issues.map((i) => `${i.path || "(root)"}: ${i.message}`), warnings: [] };
@@ -224,13 +229,22 @@ export type FlowEffect =
   | { type: "status"; status: "open" | "pending" | "resolved" | "snoozed" };
 export type FlowNext = { kind: "wait" } | { kind: "end" } | { kind: "agent"; question?: string; instructions?: string } | { kind: "handoff"; category: string; reason: string; note: string; text?: string };
 export type FlowStep = { outputs: FlowOutput[]; effects: FlowEffect[]; next: FlowNext; session: Session | null; trace: string[] };
-export type FlowDeps = { runTool: (name: string, args: Record<string, string>) => Promise<string>; classify?: (reply: string, options: string[]) => Promise<number | null>; buttons: boolean };
+export type FlowDeps = {
+  /** Runs one of the tenant's tools. */
+  runTool: (name: string, args: Record<string, string>) => Promise<string>;
+  /** Picks the menu option that matches a free-text reply (AI), or null. */
+  classify?: (reply: string, options: string[]) => Promise<number | null>;
+  /** Whether the channel shows buttons. */
+  buttons: boolean;
+};
 
 export const stripAccents = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+/** Lowercase, no accents, keycap digits as digits, no surrounding punctuation. */
 export const normalize = (s: string) => stripAccents(s.replace(/([0-9])\uFE0F?\u20E3/g, "$1")).replace(/\s+/g, " ").trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 
 const wordIn = (word: string, text: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
 
+/** Index of the option the customer picked: by number, by label (also a cut button title) or by keyword. */
 export function matchOption(reply: string, options: { label: string; match?: string[] }[]): number | null {
   const r = normalize(reply);
   if (!r) return null;
@@ -247,6 +261,7 @@ export function matchOption(reply: string, options: { label: string; match?: str
   return hits.size === 1 ? [...hits][0] : null;
 }
 
+/** "{{vars.order.status}}", "{{contact.name}}", "{{input}}" → values; unknown paths become "". */
 export function render(template: string, scope: Record<string, unknown>): string {
   return template.replace(/\{\{\s*([a-zA-Z_][\w.]*)\s*\}\}/g, (_, path: string) => {
     let v: any = scope;
@@ -259,6 +274,7 @@ const EMAIL_RE = /[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>().,;:]{2,}/;
 const PHONE_RE = /\+?\d[\d\s().-]{5,18}\d/;
 const NUMBER_RE = /-?\d+(?:[.,]\d+)?/;
 
+/** Pulls the value out of a reply ("my order is 4521" → "4521"), or null when it is not valid. */
 export function extract(reply: string, v: ValidationT): string | null {
   const s = reply.trim();
   if (!s) return null;
@@ -274,15 +290,23 @@ const parseMaybeJson = (s: string): unknown => { try { return JSON.parse(s); } c
 
 function menuOutput(node: MenuNodeT, text: string, deps: FlowDeps): FlowOutput {
   const useButtons = node.buttons === "always" || (node.buttons === "auto" && deps.buttons && node.options.length <= 10);
+  // The numbered list stays in the text: some channels drop the buttons and show only the text.
   const listed = `${text}\n\n${node.options.map((o, i) => `${i + 1}. ${o.label}`).join("\n")}`;
   return useButtons ? { text: listed, items: node.options.map((o) => ({ title: o.label.slice(0, 20), value: o.label })) } : { text: listed };
 }
 
+/** What the flow captured, for the agents' private note. */
 export const describeVars = (vars: Record<string, unknown>) =>
   Object.entries(vars).filter(([k]) => !k.startsWith("_")).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`.slice(0, 300)).join("\n");
 
+/**
+ * Advances a conversation through a flow.
+ * With no session the flow starts at `start` and the customer's message is not taken as an answer.
+ * With a session waiting on a menu or a question, `input` answers it.
+ */
 export async function stepFlow(flow: Flow, session: Session | null, input: string, ctx: FlowContext, deps: FlowDeps): Promise<FlowStep> {
   const outputs: FlowOutput[] = [], effects: FlowEffect[] = [], trace: string[] = [];
+  // A session on a node that no longer exists (the flow was edited) starts over.
   if (session && !flow.nodes[session.node]) session = null;
   const s: Session = session && session.flow_id === flow.id
     ? { ...session, vars: { ...session.vars } }
@@ -292,6 +316,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
   const toHuman = (reason: string): FlowStep => done({ kind: "handoff", category: "other", reason, note: `Flow "${flow.id}": ${reason}.\n${describeVars(s.vars)}`.trim() }, null);
 
   let current: string | undefined = s.node;
+  // Whether the customer's input still has to be consumed by the node we are on.
   let pendingInput = session !== null && session.flow_id === flow.id && session.mode === "flow";
 
   const onInvalid = (maxRetries: number, onFail: string | undefined, failReason: string, retryOut: FlowOutput): FlowStep | "branch" => {
@@ -320,6 +345,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         if (!pendingInput) { s.retries = 0; outputs.push(menuOutput(node, tmpl(node.text), deps)); return done({ kind: "wait" }, s); }
         pendingInput = false;
         let pick = matchOption(input, node.options);
+        // A question outside the menu: the AI answers it and the menu stays where it was.
         if (pick === null && node.fallback === "agent") return done({ kind: "agent", question: input }, s);
         if (pick === null && node.fallback === "classify" && deps.classify) pick = await deps.classify(input, node.options.map((o) => o.label));
         if (pick === null) {
@@ -382,6 +408,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         return done({ kind: "agent", instructions }, { ...s, mode: "agent" });
       }
       case "handoff": {
+        // Its team, labels and priority are applied by the caller, on top of the tenant's handoff routing.
         const reason = node.reason ? tmpl(node.reason) : `flow "${flow.id}" sent it to a person`;
         const note = node.note ? tmpl(node.note) : `Flow "${flow.id}": ${reason}.\n${describeVars(s.vars)}`.trim();
         return done({ kind: "handoff", category: node.category, reason, note, text: node.text ? tmpl(node.text) : undefined }, null);
@@ -391,9 +418,12 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         return done({ kind: "end" }, null);
     }
   }
+  // A message or action with no next node ends the flow.
   return done({ kind: "end" }, null);
 }
 
+/** Whether a message is one of the flow's restart keywords. */
 export const isKeyword = (flow: Flow, message: string) => { const m = normalize(message); return m.length > 0 && flow.keywords.some((k) => normalize(k) === m); };
+/** Channels where Chatwoot turns input_select into native buttons or lists. */
 const BUTTON_CHANNELS = new Set(["Channel::Whatsapp", "Channel::WebWidget", "Channel::Telegram", "Channel::FacebookPage"]);
 export const channelHasButtons = (channel?: string) => !!channel && BUTTON_CHANNELS.has(channel);

@@ -1,4 +1,5 @@
-// Model layer: lazy-loads AI SDK and provider modules on first use so startup and idle RSS stay minimal.
+// Model layer: the one place to switch providers and meter tenant AI budgets.
+// Heavy SDK and provider modules are lazy-loaded on first use so CLI commands and server startup stay lean.
 import type { ModelMessage, ToolSet } from "ai";
 import { createHash } from "node:crypto";
 import { config } from "./config.js";
@@ -23,6 +24,7 @@ async function chatModel() {
 
 export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${config.llmProvider}:${config.llmModel}`);
 
+/** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[]): Promise<string> {
   await assertBudget();
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel()]);
@@ -31,12 +33,15 @@ export async function complete(system: string, messages: ModelMessage[]): Promis
   return text.trim();
 }
 
+/** Generates the agent's reply, letting it use tools for a few steps. */
 export async function respond(system: string, messages: ModelMessage[], tools: ToolSet = {}) {
   const hasTools = Object.keys(tools).length > 0;
   await assertBudget();
   const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel()]);
   const result = await generateText({
-    model, system, messages, maxOutputTokens: config.maxOutputTokens, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
+    model, system, messages, maxOutputTokens: config.maxOutputTokens,
+    // A hung provider must not hold the conversation: the turn fails and is retried.
+    abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
     ...(hasTools ? { tools, stopWhen: isStepCount(config.maxToolSteps) } : {}),
   });
   await recordUsage("chat", { input: result.totalUsage.inputTokens, output: result.totalUsage.outputTokens });
@@ -60,8 +65,10 @@ export async function embed(texts: string[]): Promise<number[][]> {
   return embeddings;
 }
 
+/** Transcribes a voice note. Returns null when transcription is off. */
 export async function transcribe(audio: Uint8Array): Promise<string | null> {
   if (config.transcriptionProvider === "off") return null;
+  // In tests the "audio" is plain text: the whole flow runs without keys.
   if (config.transcriptionProvider === "fake") return new TextDecoder().decode(audio).trim();
   if (config.transcriptionProvider !== "openai") throw new Error(`Unknown TRANSCRIPTION_PROVIDER: ${config.transcriptionProvider}`);
   const [{ transcribe: sdkTranscribe }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
@@ -71,9 +78,11 @@ export async function transcribe(audio: Uint8Array): Promise<string | null> {
 const DESCRIBE_PROMPT = `DESCRIBE_IMAGE
 Describe this customer chat image in 1-2 English sentences for support: what it shows and its purpose (receipt, product, damage, screenshot...). Copy verbatim any key data (amounts, references, dates, product names). Reply only with the description.`;
 
+/** Turns an image into text so the agent, the history and learning can use it. */
 export const describeImage = (image: Uint8Array, mediaType: string) =>
   complete(DESCRIBE_PROMPT, [{ role: "user", content: [{ type: "file", data: image, mediaType }] }]);
 
+/** Hashed bag-of-words vector. Not semantic, but enough to test the whole flow. */
 export function fakeEmbedding(text: string, dim: number): number[] {
   const v = new Array(dim).fill(0);
   for (const w of stripAccents(text).match(/[a-z0-9ñ]{3,}/g) ?? []) v[createHash("md5").update(w).digest().readUInt32LE(0) % dim] += 1;

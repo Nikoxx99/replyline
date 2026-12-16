@@ -1,4 +1,5 @@
-// Per-tenant eval questions and deterministic grading.
+// Evals: per-tenant test questions with what the agent is expected to do.
+// They check that a change to the knowledge, the instructions or the model did not make anything worse.
 import { getByPrefix, query } from "./db.js";
 import { answer } from "./agent.js";
 import { modelLabel } from "./llm.js";
@@ -30,6 +31,7 @@ export async function deleteCase(tenantId: string, idOrPrefix: string): Promise<
   return row;
 }
 
+/** JSON file: [{ "question", "expect": "answer"|"handoff", "must_include": [], "must_not_include": [], "source" }] */
 export function parseCasesFile(text: string): EvalCaseInput[] {
   const data = JSON.parse(text);
   if (!Array.isArray(data)) throw new Error("The file must be a JSON array of eval cases.");
@@ -45,6 +47,7 @@ export const caseToFile = (c: EvalCase) => ({
   question: c.question, expect: c.expect, must_include: c.must_include, must_not_include: c.must_not_include, source: c.expected_source ?? undefined,
 });
 
+/** Grades an answer against the expectation. Exported so it can be tested without a model. */
 export function grade(c: Pick<EvalCase, "expect" | "must_include" | "must_not_include" | "expected_source">, r: {
   kind: "answer" | "handoff"; text: string; sources: { document_id: string; title: string }[];
 }): string[] {

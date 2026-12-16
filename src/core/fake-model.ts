@@ -1,4 +1,5 @@
-// Deterministic fake model (LLM_PROVIDER=fake): exercises generateText and tools without API keys.
+// Deterministic fake model (LLM_PROVIDER=fake): lets the whole flow run without API keys,
+// tools included, because it goes through the same generateText call as real models.
 import type { LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4Content } from "@ai-sdk/provider";
 import { stripAccents } from "./flows.js";
 
@@ -16,6 +17,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   const say = (text: string): LanguageModelV4Content[] => [{ type: "text", text }];
 
   if (system.includes("EXTRACT_FAQ")) {
+    // Pairs every agent reply with the customer's last message before it.
     const lines = textOf(last?.content).split("\n"), pairs: { question: string; answer: string }[] = [];
     lines.forEach((l, i) => {
       if (!l.startsWith("Agent: ")) return;
@@ -25,6 +27,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
     return say(JSON.stringify(pairs));
   }
   if (system.includes("CLASSIFY_OPTION")) {
+    // Picks the option that shares a word (4+ letters) with the reply.
     const [menu, reply] = textOf(last?.content).split("\n\nReply: ");
     const words = stripAccents(reply ?? "").match(/[a-z0-9]{4,}/g) ?? [];
     return say(String(menu.split("\n").slice(1).findIndex((l) => words.some((w) => stripAccents(l).includes(w))) + 1));
@@ -33,6 +36,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
     const file = (Array.isArray(last?.content) ? last.content : []).find((p: any) => p.type === "file") as any;
     return say(`Image (${file?.mediaType ?? "unknown"}): ${fileText(file).slice(0, 200)}`);
   }
+  // After using a tool, answer with what it returned.
   if (last?.role === "tool") {
     const out = (last.content.find((p: any) => p.type === "tool-result") as any)?.output;
     const val = out?.value ?? out;
@@ -40,6 +44,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   }
 
   const question = textOf(last?.content), q = stripAccents(question);
+  // Uses a tool when a word of its name shows up in the question (e.g. get_order ↔ "order").
   for (const t of options.tools ?? []) {
     if (t.type !== "function") continue;
     const words = t.name.split("_").filter((w) => w.length >= 4 && !["check", "lookup"].includes(w));
@@ -57,6 +62,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   if (/could not be processed|that i cannot see/.test(q)) return say("I couldn't open what you sent. Could you type it, please?");
   if (/complain|human|person|refund|return/.test(q)) return say("HANDOFF: [complaint] the customer needs a person");
   const ctx = system.split("### Context")[1]?.split("###")[0]?.trim() ?? "";
+  // When no important word of the question appears in the context, it does not know the answer.
   const words = q.match(/[a-z0-9]{5,}/g) ?? [];
   if (!ctx || ctx.startsWith("(no results)") || !words.some((w) => stripAccents(ctx).includes(w))) {
     return say("HANDOFF: [no_info] I found no information to answer");
@@ -64,6 +70,7 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   return say(`From our information: ${ctx.split(/\n\n/)[0].replace(/^\[\d+\][^\n]*\n/, "").slice(0, 400)}`);
 }
 
+// Rough counts (4 characters per token) so budgets can be tested without keys.
 const approxTokens = (x: unknown) => Math.ceil(JSON.stringify(x ?? "").length / 4);
 
 export const createFakeModel = (): LanguageModelV4 => ({

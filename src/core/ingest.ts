@@ -8,12 +8,14 @@ export type WebPage = Loaded & { url: string; links: string[] };
 
 export const SUPPORTED_EXTENSIONS = [".md", ".markdown", ".txt", ".pdf", ".docx", ".html", ".htm"];
 
+/** Text file format: a first line "# Title" is the title; the rest is the content. */
 export function parseMarkdown(text: string, fallbackTitle: string): Loaded {
   const clean = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const m = clean.match(/^#[ \t]+(.+)\n+([\s\S]*)$/);
   return m ? { title: m[1].trim(), content: m[2].trim() } : { title: fallbackTitle, content: clean.trim() };
 }
 
+/** Tidies whitespace: no extra blank lines and no trailing spaces. */
 const tidy = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[ \t\u00a0]+\n/g, "\n").replace(/[ \t\u00a0]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 
 const SKIP = new Set(["script", "style", "noscript", "template", "svg", "iframe", "nav", "footer", "header", "form", "button", "aside"]);
@@ -210,6 +212,7 @@ export async function docxToText(bytes: Uint8Array): Promise<Loaded> {
   return { title: "", content: tidy(blocks.join("\n\n")) };
 }
 
+/** Reads a supported file and returns its title and content. */
 export async function loadFile(path: string): Promise<Loaded> {
   const ext = extname(path).toLowerCase();
   const fallback = basename(path, extname(path));
@@ -219,6 +222,7 @@ export async function loadFile(path: string): Promise<Loaded> {
     case ".pdf": return { title: fallback, content: await pdfToText(new Uint8Array(bytes)) };
     case ".docx": {
       const d = await docxToText(new Uint8Array(bytes));
+      // In Word the first heading is usually the document title.
       const m = d.content.match(/^#\s+(.+)\n+([\s\S]*)$/);
       return m ? { title: m[1].trim(), content: m[2].trim() } : { title: fallback, content: d.content };
     }
@@ -230,6 +234,7 @@ export async function loadFile(path: string): Promise<Loaded> {
   }
 }
 
+/** Downloads a page (HTML, PDF or text) and extracts its content and its same-site links. */
 export async function fetchPage(url: string): Promise<WebPage> {
   const res = await fetch(url, {
     headers: { "User-Agent": "Replyline/0.4 (+https://github.com/Nikoxx99/replyline)", Accept: "text/html,application/pdf,text/plain;q=0.9,*/*;q=0.5" },
@@ -258,6 +263,7 @@ export async function fetchPage(url: string): Promise<WebPage> {
   return { url: finalUrl, title: page.title || fallback, content: page.content, links: [...links] };
 }
 
+/** Crawls a site from a URL, staying on the same origin, up to `max` pages. */
 export async function crawl(start: string, max = 1, onPage?: (p: WebPage | { url: string; error: string }) => void): Promise<WebPage[]> {
   const queue = [start], seen = new Set<string>(), pages: WebPage[] = [];
   while (queue.length && pages.length < max) {

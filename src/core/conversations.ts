@@ -5,13 +5,20 @@ import type { TurnJob } from "./jobs.js";
 import type { AgentTool } from "./tools.js";
 import { config } from "./config.js";
 
+/** Removes emails, phone numbers and long numbers before saving. */
 export const redact = (text: string) =>
   text.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]");
 
 export type Role = "customer" | "bot" | "human";
 
+/**
+ * Saves a message. Returns its id, or null when Chatwoot already sent it (repeated webhook).
+ * Customer messages start unhandled (handled=false) until the bot answers them.
+ */
 export async function saveMessage(tenantId: string, m: {
-  conversationId: number; chatwootMessageId?: number; role: Role; content: string; handled?: boolean; attachments?: unknown[];
+  conversationId: number; chatwootMessageId?: number; role: Role; content: string; handled?: boolean;
+  /** Attachments still to be turned into text (the turn does it). */
+  attachments?: unknown[];
 }): Promise<number | null> {
   const { rows } = await query<{ id: string }>(
     `INSERT INTO messages (tenant_id, conversation_id, chatwoot_message_id, role, content, handled, attachments)
@@ -22,6 +29,7 @@ export async function saveMessage(tenantId: string, m: {
   return rows[0] ? Number(rows[0].id) : null;
 }
 
+/** Messages whose attachments are not text yet. */
 export async function pendingMedia(tenantId: string, conversationId: number) {
   const { rows } = await query<{ id: string; content: string; attachments: any[] }>(
     "SELECT id, content, attachments FROM messages WHERE tenant_id=$1 AND conversation_id=$2 AND attachments IS NOT NULL ORDER BY id",
@@ -30,6 +38,7 @@ export async function pendingMedia(tenantId: string, conversationId: number) {
   return rows.map((r) => ({ id: Number(r.id), content: r.content, attachments: r.attachments }));
 }
 
+/** Stores the text of a message's attachments; an empty result closes the message. */
 export const setMessageText = (tenantId: string, id: number, content: string) =>
   query("UPDATE messages SET content=$3, attachments=NULL, handled = handled OR $3 = '' WHERE tenant_id=$1 AND id=$2", [tenantId, id, content]);
 
@@ -42,6 +51,7 @@ export async function getTranscript(tenantId: string, conversationId: number, li
   )).rows;
 }
 
+/** Marks customer messages as handled (e.g. when a human agent replies). */
 export const markHandled = (tenantId: string, conversationId: number, ids?: number[]) =>
   query(
     "UPDATE messages SET handled=true WHERE tenant_id=$1 AND conversation_id=$2 AND NOT handled AND ($3::bigint[] IS NULL OR id = ANY($3))",
@@ -64,9 +74,15 @@ export type Turn = {
 
 type RawMsg = { id: number; role: Role; content: string; handled: boolean; has_media: boolean };
 
-/** Runs one turn under a per-conversation advisory lock and fetches burst, history, loop count, flows, session and active tools in one query. */
+/**
+ * Handles one turn of a conversation at a time, even across several Replyline instances.
+ * Inside the advisory lock, fetches the unanswered customer messages (the burst), earlier history,
+ * recent bot turns, active flows, flow session and active tools in one query.
+ * If another turn already answered those messages, the burst is empty.
+ */
 export async function withConversationTurn<T>(tenantId: string, conversationId: number, fn: (turn: Turn) => Promise<T>): Promise<T> {
   const client = await lockPool.connect();
+  // If Postgres drops this connection mid-turn, the query fails (and the turn retries); the process stays up.
   const onError = (e: Error) => console.error("[db] lock connection error:", e.message);
   client.on("error", onError);
   const key = `${tenantId}:${conversationId}`;

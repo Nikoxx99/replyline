@@ -1,4 +1,5 @@
-// Voice notes and images are turned into text on arrival so history, search, metrics and learning work uniformly.
+// Images and voice notes are turned into text on arrival, so the agent, the history,
+// metrics and learning work exactly as they do with a typed message.
 import { config } from "./config.js";
 import { describeImage, transcribe } from "./llm.js";
 import { readCappedBytes } from "./tools.js";
@@ -8,6 +9,7 @@ export type MediaNote = { kind: "audio" | "image" | "other"; ok: boolean; error?
 
 const IMAGE_TYPES: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
 
+/** Turns an attachment into one line of bracketed text. */
 export async function attachmentToText(a: Attachment): Promise<{ text: string; note: MediaNote }> {
   const type = a.file_type ?? "file";
   if (!a.data_url || (type !== "audio" && type !== "image")) {
@@ -36,6 +38,7 @@ export async function attachmentToText(a: Attachment): Promise<{ text: string; n
   }
 }
 
+/** Full text of a Chatwoot message: what was typed plus its converted attachments. */
 export async function messageText(payload: { content?: unknown; attachments?: Attachment[] }) {
   const atts = payload.attachments ?? [];
   const results = atts.length <= 1 ? (atts.length ? [await attachmentToText(atts[0])] : []) : await Promise.all(atts.map(attachmentToText));

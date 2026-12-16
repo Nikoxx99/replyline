@@ -10,7 +10,14 @@ export type HandoffCategory = (typeof HANDOFF_CATEGORIES)[number];
 export type AgentReply =
   | { kind: "answer"; text: string; sources: SearchHit[]; tools: ToolTrace[] }
   | { kind: "handoff"; reason: string; category: HandoffCategory; text: string; sources: SearchHit[]; tools: ToolTrace[] };
-export type AnswerOptions = { instructions?: string; tool?: ToolContext; tools?: AgentTool[] };
+export type AnswerOptions = {
+  /** Extra instructions for this conversation (a flow's agent node). */
+  instructions?: string;
+  /** Values tools take from the conversation instead of from the model (server-bound parameters). */
+  tool?: ToolContext;
+  /** Active tools already loaded by the turn query, avoiding a duplicate DB lookup. */
+  tools?: AgentTool[];
+};
 
 export const DEFAULT_HANDOFF_MESSAGE = "Let me connect you with someone from our team. They'll reply shortly.";
 
@@ -44,7 +51,9 @@ export const buildSystemPrompt = (tenant: Tenant, hits: SearchHit[], withTools =
   "###",
 ].filter(Boolean).join("\n\n");
 
+/** "HANDOFF: [complaint] double charge\nA person will help you now" → category, reason and customer message. */
 export function parseHandoff(text: string): { category: HandoffCategory; reason: string; message?: string } | null {
+  // The mark counts when it opens a line (models sometimes write a sentence before it), not when it is quoted mid-sentence.
   const m0 = text.match(/(^|\n)\s*HANDOFF:/);
   if (!m0) return null;
   const [first, ...rest] = text.slice((m0.index ?? 0) + m0[0].length).trim().split("\n");
@@ -57,6 +66,7 @@ export function parseHandoff(text: string): { category: HandoffCategory; reason:
 
 export const answer = (tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> =>
   withTenant(tenant, async () => {
+    // Search with the question plus a bit of history, so "and how much is it?" makes sense.
     const lastUser = history.filter((m) => m.role === "user").slice(-2).map((m) => m.content).join(" ");
     const q = `${lastUser} ${question}`.trim();
     const [hits, tools] = opts.tools !== undefined
@@ -70,6 +80,7 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
     const handoff = parseHandoff(text);
     if (handoff || !text) {
       const h = handoff ?? { category: "other" as const, reason: "the model returned no answer" };
+      // The business's own message wins; otherwise the one the model wrote in the customer's language.
       return {
         kind: "handoff", category: h.category, reason: h.reason, sources: hits, tools: trace,
         text: (tenant.settings?.handoff_message as string | undefined) ?? (handoff?.message || DEFAULT_HANDOFF_MESSAGE),
@@ -80,6 +91,7 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
 
 const CLASSIFY_PROMPT = "CLASSIFY_OPTION\nA customer was shown a menu and replied with free text. Decide which option they mean.\nReply ONLY with the option number, or 0 when none clearly fits.";
 
+/** Maps a free-text reply to a menu option (1-based in the prompt, 0-based here), or null. */
 export async function classifyOption(reply: string, options: string[]): Promise<number | null> {
   const out = await complete(CLASSIFY_PROMPT, [{ role: "user", content: `Menu:\n${options.map((o, i) => `${i + 1}. ${o}`).join("\n")}\n\nReply: ${reply}` }]);
   const n = Number(out.match(/\d+/)?.[0] ?? 0);

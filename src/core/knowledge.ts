@@ -9,6 +9,8 @@ export type Document = {
 };
 export type SearchHit = { document_id: string; title: string; content: string; score: number };
 
+// Small per-tenant LRU cache of query embeddings (pre-formatted as pgvector text) so repeated
+// customer questions skip redundant embedding API calls and vector serialization.
 const EMBED_CACHE_MAX = Math.max(0, Number(process.env.EMBEDDING_CACHE_MAX ?? 512));
 const queryEmbedCache = new Map<string, { vecText: string; at: number }>();
 
@@ -16,6 +18,7 @@ async function embedQueryCached(tenantId: string, text: string): Promise<string>
   if (EMBED_CACHE_MAX <= 0) return toVector((await embed([text]))[0]);
   const key = `${tenantId}\0${config.embeddingProvider}\0${config.embeddingModel}\0${config.embeddingDim}\0${text.trim().replace(/\s+/g, " ").toLowerCase()}`;
   const now = Date.now(), hit = queryEmbedCache.get(key);
+  // Refresh recency for LRU.
   if (hit && now - hit.at < 600_000) { queryEmbedCache.delete(key); queryEmbedCache.set(key, hit); return hit.vecText; }
   queryEmbedCache.delete(key);
   const vecText = toVector((await embed([text]))[0]);
@@ -24,6 +27,7 @@ async function embedQueryCached(tenantId: string, text: string): Promise<string>
   return vecText;
 }
 
+/** Splits text into chunks of ~maxChars along paragraphs, with some overlap. */
 export function chunkText(text: string, maxChars = 900, overlap = 150): string[] {
   const chunks: string[] = [];
   let current = "";
@@ -41,8 +45,13 @@ export function chunkText(text: string, maxChars = 900, overlap = 150): string[]
   return chunks;
 }
 
-/** Diffs chunks in place on updates so unchanged rows keep their HNSW/GIN entries and stored vectors. */
+/**
+ * Rebuilds chunks for a document in minimal DB round trips.
+ * On updates (`isNew = false`), keeps unchanged chunks in place (avoiding HNSW/GIN churn),
+ * reuses stored vectors for moved chunks, and only embeds + inserts chunks that actually changed.
+ */
 async function writeChunks(client: any, tenantId: string, documentId: string, title: string, content: string, isNew = false) {
+  // The title goes into every chunk so search has context.
   const texts = chunkText(content).map((p) => `${title}\n${p}`);
   const vecByContent = new Map<string, string>();
   const toInsert: { pos: number; content: string }[] = [];
@@ -70,6 +79,7 @@ async function writeChunks(client: any, tenantId: string, documentId: string, ti
   }
   if (!toInsert.length) return texts.length;
 
+  // Only embed chunks whose text is not already stored on this document.
   const missing = [...new Set(toInsert.map((x) => x.content).filter((c) => !vecByContent.has(c)))];
   if (missing.length) {
     const vecs = await embed(missing);
@@ -113,8 +123,14 @@ export async function updateDocument(tenantId: string, id: string, patch: { titl
   });
 }
 
+/**
+ * Adds or updates by origin: importing the same file or page again updates its document instead of
+ * duplicating it. If nothing changed, the vectors are left alone.
+ */
 export async function upsertDocument(tenantId: string, input: {
-  title: string; content: string; source: string; sourceRef: string; tags?: string[]; idPrefix?: string;
+  title: string; content: string; source: string; sourceRef: string; tags?: string[];
+  /** First characters of the id, as carried by the name of an exported file. */
+  idPrefix?: string;
 }): Promise<{ id: string; chunks: number; status: "created" | "updated" | "unchanged" }> {
   const { rows: [cur] } = await query<Document>(
     `SELECT * FROM documents WHERE tenant_id=$1 AND (($2::text IS NOT NULL AND id::text LIKE $2 || '%') OR (source=$3 AND source_ref=$4))
@@ -128,6 +144,7 @@ export async function upsertDocument(tenantId: string, input: {
   return { id: cur.id, chunks: chunkText(input.content).length, status: "updated" };
 }
 
+/** Accepts the full id or its first characters (like git). */
 export const getDocument = (tenantId: string, idOrPrefix: string) => getByPrefix<Document>("documents", tenantId, idOrPrefix, "Document");
 
 export async function deleteDocument(tenantId: string, idOrPrefix: string): Promise<Document> {
@@ -160,8 +177,13 @@ SELECT c.document_id, d.title, c.content, f.score::float AS score
 FROM fused f JOIN chunks c ON c.id=f.id AND c.tenant_id=$1 JOIN documents d ON d.id=c.document_id AND d.tenant_id=$1
 ORDER BY f.score DESC LIMIT $4`;
 
+/**
+ * Hybrid search: combines vector similarity and full-text search (in the tenant's search language)
+ * with Reciprocal Rank Fusion. Only active documents count.
+ */
 export async function search(tenantId: string, text: string, k = config.topK): Promise<SearchHit[]> {
   const vecText = await embedQueryCached(tenantId, text);
   const { rows } = await pool.query<SearchHit>({ name: "replyline_hybrid_search_v1", text: HYBRID_SEARCH_SQL, values: [tenantId, vecText, text, k] });
+  // Strip redundant leading "<title>\n" stored for indexing so the prompt does not repeat each title twice.
   return rows.map((h) => h.content.startsWith(`${h.title}\n`) ? { ...h, content: h.content.slice(h.title.length + 1) } : h);
 }

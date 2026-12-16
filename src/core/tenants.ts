@@ -7,8 +7,11 @@ import { decryptOptional, decryptSecret, encryptSecret, hasKey, safeEqual, seale
 export type Tenant = {
   id: string; slug: string; name: string;
   chatwoot_url: string | null; chatwoot_account_id: number | null; chatwoot_bot_token: string | null;
-  webhook_secret: string; chatwoot_hmac_secret: string | null; system_prompt: string | null;
-  settings: Record<string, unknown>; panel_token_hash: string | null; api_key_hash: string | null; search_language: string;
+  webhook_secret: string;
+  /** Chatwoot's signing secret for the bot webhook; when set, every webhook must carry a valid signature. */
+  chatwoot_hmac_secret: string | null;
+  system_prompt: string | null; settings: Record<string, unknown>;
+  panel_token_hash: string | null; api_key_hash: string | null; search_language: string;
 };
 
 export const FIELD_BOT_TOKEN = "tenants.chatwoot_bot_token";
@@ -44,6 +47,7 @@ export async function resolveTenant(slug?: string): Promise<Tenant> {
   return getTenant(s);
 }
 
+/** Checks that Postgres knows the text search configuration (simple, english, spanish, portuguese...). */
 export async function checkSearchLanguage(language: string): Promise<string> {
   const { rows } = await query<{ cfgname: string }>("SELECT cfgname FROM pg_ts_config WHERE cfgname = $1", [language]);
   if (!rows[0]) {
@@ -66,6 +70,7 @@ export async function createTenant(input: {
       input.botToken ? encryptSecret(input.botToken, FIELD_BOT_TOKEN) : null, input.systemPrompt ?? null,
       encryptSecret(webhookSecret, FIELD_WEBHOOK_SECRET), language],
   );
+  // The values are known here, so a machine with only the public key can still print the webhook URL.
   return { ...rows[0], chatwoot_bot_token: input.botToken ?? null, webhook_secret: webhookSecret };
 }
 
@@ -84,6 +89,7 @@ export async function updateTenant(slug: string, patch: Partial<{
   return fromRow(rows[0]);
 }
 
+/** Changes the search language and reindexes the tenant's text index. */
 export async function setSearchLanguage(slug: string, language: string): Promise<Tenant> {
   await checkSearchLanguage(language);
   const t = await getTenant(slug);
@@ -94,6 +100,7 @@ export async function setSearchLanguage(slug: string, language: string): Promise
 
 export const listTenants = async (): Promise<Tenant[]> => (await query<Tenant>("SELECT * FROM tenants ORDER BY created_at")).rows.map(fromRow);
 
+/** Changes loose tenant settings (e.g. burst_seconds, handoff_message). null removes a setting. */
 export async function updateSettings(slug: string, patch: Record<string, unknown>): Promise<Tenant> {
   const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null));
   const drop = Object.entries(patch).filter(([, v]) => v === null).map(([k]) => k);
@@ -110,7 +117,9 @@ async function rotateHash(slug: string, col: "panel_token_hash" | "api_key_hash"
   return token;
 }
 
+/** Creates a new web panel token (the previous one stops working) and returns it in clear, once. */
 export const rotatePanelToken = (slug: string) => rotateHash(slug, "panel_token_hash");
 export const checkPanelToken = (tenant: Tenant, token?: string) => checkHash(tenant.panel_token_hash, token);
+/** Creates a new API key for the HTTP channel (the previous one stops working) and returns it in clear, once. */
 export const rotateApiKey = (slug: string) => rotateHash(slug, "api_key_hash", "rlk_");
 export const checkApiKey = (tenant: Tenant, key?: string) => checkHash(tenant.api_key_hash, key);

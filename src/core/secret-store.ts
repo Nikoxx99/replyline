@@ -1,4 +1,4 @@
-// Encrypts plain-text stored secrets and rotates the encryption key in a single transaction.
+// Maintenance of the secrets stored in the database: encrypt values saved in plain text and rotate the key.
 import { query, withTx } from "./db.js";
 import { currentPrivateKey, decryptSecret, encryptSecret, isEncrypted, parsePrivateKey } from "./secrets.js";
 import { FIELD_BOT_TOKEN, FIELD_HMAC_SECRET, FIELD_WEBHOOK_SECRET } from "./tenants.js";
@@ -12,6 +12,11 @@ const TENANT_COLS = [
   ["chatwoot_hmac_secret", FIELD_HMAC_SECRET],
 ] as const;
 
+/**
+ * Re-encrypts the stored secrets with the current key, in one transaction.
+ * Without `oldKeys`, only plain-text values (saved before encryption existed) are encrypted.
+ * With `oldKeys`, every value is decrypted with any of those keys (or the current one) and re-encrypted.
+ */
 export async function reencryptAll(oldKeys: string[] = []): Promise<SecretReport> {
   const current = currentPrivateKey();
   const keys = [current, ...oldKeys.map(parsePrivateKey)];
@@ -44,6 +49,7 @@ export async function reencryptAll(oldKeys: string[] = []): Promise<SecretReport
   return report;
 }
 
+/** How many secrets are still stored in plain text. */
 export async function countPlaintext(): Promise<number> {
   const { rows } = await query<{ n: number }>(
     `SELECT (SELECT count(*) FROM tenants WHERE chatwoot_bot_token IS NOT NULL AND chatwoot_bot_token NOT LIKE 'pq1:%')

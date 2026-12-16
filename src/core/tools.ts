@@ -1,4 +1,6 @@
-// Agent tools: HTTP calls to the business's API with encrypted headers, server-bound params, and path/redirect hardening.
+// Agent tools: HTTP calls to the business's API (orders, inventory, appointments...).
+// Each tenant defines its own from the CLI; the agent decides when to use them.
+// Headers usually carry API keys, so they are stored encrypted.
 import { tool, jsonSchema, type ToolSet } from "ai";
 import { query } from "./db.js";
 import { config } from "./config.js";
@@ -7,6 +9,10 @@ import { decryptSecret, encryptSecret, hasKey, sealed } from "./secrets.js";
 export const TOOL_SOURCES = ["conversation.id", "conversation.channel", "contact.id", "contact.name", "contact.email", "contact.phone"] as const;
 export type ToolSource = (typeof TOOL_SOURCES)[number];
 export type ToolContext = Partial<Record<ToolSource, string>>;
+/**
+ * A tool parameter. With `from`, the server fills it from the conversation (e.g. the customer's phone)
+ * and the model never sees or chooses it: a customer cannot ask for someone else's data.
+ */
 export type ToolParam = { name: string; type: "string" | "number" | "boolean"; description: string; required: boolean; from?: ToolSource };
 export type AgentTool = {
   id: string; name: string; description: string; method: "GET" | "POST"; url: string;
@@ -18,17 +24,20 @@ type ToolRow = AgentTool & { headers_enc: string | null };
 export const FIELD_TOOL_HEADERS = "agent_tools.headers";
 const MAX_RESULT_CHARS = 4000;
 
+// Rows saved before encryption keep their headers in the plain column until `secrets encrypt` runs.
 export const toolFromRow = ({ headers_enc, ...row }: ToolRow): AgentTool =>
   !hasKey() ? sealed({ ...row } as AgentTool, { headers: FIELD_TOOL_HEADERS })
     : { ...row, headers: headers_enc ? JSON.parse(decryptSecret(headers_enc, FIELD_TOOL_HEADERS)) : row.headers };
 const fromRow = toolFromRow;
 
+/** "phone=contact.phone" → [name, source]. */
 export function parseBinding(spec: string): [string, ToolSource] {
   const [name, source] = spec.split("=").map((x) => x.trim());
   if (!name || !(TOOL_SOURCES as readonly string[]).includes(source)) throw new Error(`Invalid binding "${spec}": use name=source, where source is one of ${TOOL_SOURCES.join(", ")}.`);
   return [name, source as ToolSource];
 }
 
+/** "number:string:Order number" → parameter. A "?" after the name makes it optional. */
 export function parseParam(spec: string): ToolParam {
   const [rawName, rawType = "string", ...desc] = spec.split(":");
   const optional = rawName.endsWith("?"), name = rawName.replace(/\?$/, "").trim(), type = rawType.trim() as ToolParam["type"];
@@ -37,6 +46,7 @@ export function parseParam(spec: string): ToolParam {
   return { name, type, description: desc.join(":").trim() || name, required: !optional };
 }
 
+/** "Authorization: Bearer abc" → ["Authorization", "Bearer abc"]. */
 export function parseHeader(spec: string): [string, string] {
   const i = spec.indexOf(":");
   if (i < 1) throw new Error(`Invalid header "${spec}": use "Name: value".`);
@@ -84,6 +94,7 @@ export async function deleteTool(tenantId: string, name: string) {
   if (!(await query("DELETE FROM agent_tools WHERE tenant_id=$1 AND name=$2", [tenantId, name])).rowCount) throw new Error(`Tool "${name}" does not exist.`);
 }
 
+/** Hides header values (they are usually keys). */
 export const maskHeaders = (h: Record<string, string>) =>
   Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v.length > 6 ? `${v.slice(0, 3)}…` : "…"]));
 
@@ -117,6 +128,10 @@ export async function readCappedBytes(res: Response, max: number, strict = false
   return out.byteLength > max ? out.subarray(0, max) : out;
 }
 
+/**
+ * Calls the business's API. Never throws: the agent gets the error as text and decides what to do.
+ * Server-bound parameters come from `ctx` and override whatever the model sent.
+ */
 export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx: ToolContext = {}): Promise<string> {
   const args: Record<string, unknown> = { ...input };
   for (const p of t.parameters) {
@@ -130,6 +145,7 @@ export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx:
   const url = new URL(t.url.replace(/\{(\w+)\}/g, (_, k) => {
     inUrl.add(k);
     const v = String(args[k] ?? "").trim();
+    // "..", "." or an empty value would move the call to another path of the API, with the business's key.
     if (v === "" || v === "." || v === "..") badPath = k;
     return encodeURIComponent(v);
   }));
@@ -141,7 +157,10 @@ export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx:
     let target = url, res: Response;
     for (let hops = 0; ; hops++) {
       res = await fetch(target, {
-        method: t.method, redirect: "manual", signal: AbortSignal.timeout(config.toolTimeoutMs),
+        method: t.method,
+        // Redirects are followed by hand and only on the same origin: the headers carry the business's keys.
+        redirect: "manual",
+        signal: AbortSignal.timeout(config.toolTimeoutMs),
         headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.5", ...(t.method === "POST" ? { "Content-Type": "application/json" } : {}), ...t.headers },
         body: t.method === "POST" ? JSON.stringify(rest) : undefined,
       });
@@ -161,9 +180,11 @@ export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx:
   }
 }
 
+/** Turns the tenant's active tools into AI SDK tools. */
 export function toToolSet(tools: AgentTool[], ctx: ToolContext = {}): ToolSet {
   const set: ToolSet = {};
   for (const t of tools) {
+    // Server-bound parameters are not offered to the model at all.
     const visible = t.parameters.filter((p) => !p.from);
     set[t.name] = tool({
       description: t.description,

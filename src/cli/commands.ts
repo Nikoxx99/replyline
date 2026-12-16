@@ -1,4 +1,6 @@
-// CLI subcommands (lazy-loaded on demand so `--help`, `secrets generate-key`, and `serve` stay minimal).
+// CLI subcommands: tenants, knowledge, tools, FAQs, evals, flows, Chatwoot setup, config as code, budgets and usage.
+// Every command that prints data takes --json so people and AI assistants can drive Replyline alike.
+// Lazy-loaded on demand so `--help`, `secrets generate-key`, and `serve` stay minimal.
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, mkdtempSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -34,6 +36,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const slugify = (s: string) => stripAccents(s).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
 const STATUS = { created: "new", updated: "updated", unchanged: "unchanged" } as const;
 const NO_KEY = "REPLYLINE_SECRET_KEY is not set. Create one with: replyline secrets generate-key";
+/** A tool without its secret values: masked headers, or none at all on a machine with only the public key. */
 const withMaskedHeaders = (x: AgentTool) => ({ ...x, headers: hasKey() ? maskHeaders(x.headers) : {} });
 const need = (p: string[], i: number, name: string) => { if (!p[i]) throw new Error(`Missing required argument <${name}>.`); return p[i]; };
 const numOpt = (v: unknown, def?: number) => (v === undefined ? def : Number(v));
@@ -71,6 +74,7 @@ async function interactiveLoop(banner: string, onTurn: (say: string) => Promise<
   try { for (;;) { const say = (await rl.question("you> ")).trim(); if (!say || (await onTurn(say))) break; } } finally { rl.close(); }
 }
 
+/** Opens the text in $EDITOR and returns what was saved. */
 function editInEditor(initial: string): string {
   const file = join(mkdtempSync(join(tmpdir(), "replyline-")), "document.md");
   writeFileSync(file, initial);
@@ -124,6 +128,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       if (n) console.warn(`Warning: ${plural(n, "secret")} stored in plain text. Set REPLYLINE_SECRET_KEY and run: replyline secrets encrypt`);
     }
   },
+  // ---------------- secrets ----------------
   "secrets public-key": async ({ args }) => { parse(args); requireKey(); console.log(formatPublicKey(currentPrivateKey().public)); },
   "secrets status": async ({ args }) => {
     parse(args);
@@ -138,11 +143,13 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   "secrets rotate": async ({ args }) => {
     const { v } = parse(args, "old-key-file"); requireKey();
+    // Reads the previous key from a file or env var, never from a CLI flag (it would end up in shell history).
     const old = v["old-key-file"] ? readFileSync(v["old-key-file"], "utf8").trim() : process.env.REPLYLINE_OLD_SECRET_KEY?.trim();
     if (!old) throw new Error("Pass the previous key with --old-key-file <path> or REPLYLINE_OLD_SECRET_KEY.");
     const r = await reencryptAll([old]);
     console.log(`Re-encrypted ${plural(r.tenantFields, "tenant secret")} and ${plural(r.tools, "tool header set")} with the new key.`);
   },
+  // ---------------- tenants ----------------
   "tenant create": async ({ args }) => {
     const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language", ["name"]);
     const t = await createTenant({
@@ -183,6 +190,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const { v, p } = parse(args, "base-url"), slug = need(p, 0, "slug"), key = await rotateApiKey(slug);
     console.log(`API key (shown once): ${key}\n\ncurl -X POST ${baseUrl(v["base-url"])}/v1/tenants/${slug}/messages \\\n  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '{"conversation_id": "user-42", "message": {"id": "m1", "text": "Hi!"}}'`);
   },
+  // ---------------- knowledge ----------------
   "kb add": async ({ args, tenant }) => {
     const { v, p } = parse(args, "title text tags"), t = await tenant(), file = p[0];
     if (!file && !v.text) throw new Error("Pass a file, a URL or --text.");
@@ -203,6 +211,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       try {
         const doc = await loadFile(join(folder, f));
         if (!doc.content) throw new Error("no text");
+        // Exported files start with the 8-char document id, so re-importing updates the same document.
         const r = await upsertDocument(t.id, { ...doc, tags: list(v.tags), source: "file", sourceRef: join(folder, f), idPrefix: f.match(/^([0-9a-f]{8})-/)?.[1] });
         console.log(`${short(r.id)}  ${STATUS[r.status].padEnd(10)} ${doc.title}`);
       } catch (e: any) { failed++; console.error(`Could not read ${f}: ${e.message ?? e}`); }
@@ -272,6 +281,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     for (const d of rows) writeFileSync(join(folder, `${short(d.id)}-${slugify(d.title)}.md`), `# ${d.title}\n\n${d.content}\n`);
     console.log(`${plural(rows.length, "document")} exported to ${folder}.`);
   },
+  // ---------------- tools ----------------
   "tool add": async ({ args, tenant }) => {
     const { v, p } = parse(args, "d:description url method param* header* bind*", ["description", "url"]);
     const method = String(v.method ?? "GET").toUpperCase();
@@ -325,6 +335,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     if (!v.yes && !(await confirm(`Delete the tool ${name}?`))) return console.log("Cancelled.");
     await deleteTool(t.id, name); console.log(`Deleted ${name}.`);
   },
+  // ---------------- learning (FAQs) ----------------
   "faq pending": async ({ args, tenant }) => {
     const { v } = parse(args, "status");
     printList(Boolean(v.json), await listFaqs((await tenant()).id, v.status ?? "pending"), "No FAQs with that status.",
@@ -346,6 +357,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const faqs = await withTenant(t, () => learnFromConversation(t.id, id));
     console.log(faqs.length ? `${plural(faqs.length, "FAQ")} proposed. Review them with: replyline faq pending` : "No reusable FAQ came out of it.");
   },
+  // ---------------- evals ----------------
   "eval add": async ({ args, tenant }) => {
     const { v, p } = parse(args, "expect must-include avoid source"), expect = v.expect ?? "answer";
     if (expect !== "answer" && expect !== "handoff") throw new Error('--expect must be "answer" or "handoff".');
@@ -380,6 +392,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     printList(Boolean(v.json), await listRuns((await tenant()).id, numOpt(v.n, 10)), "No eval runs yet.",
       (r) => `${new Date(r.created_at).toISOString().slice(0, 16).replace("T", " ")}  ${String(r.passed).padStart(3)}/${r.total}  ${pct(r.passed / r.total).padStart(4)}  ${r.model}`);
   },
+  // ---------------- flows ----------------
   "flow schema": async ({ args }) => { const { v } = parse(args, "o:out"); writeOrLog(v.out, JSON.stringify(flowJsonSchema(), null, 2), `Schema written to ${v.out}.`); },
   "flow validate": async ({ args, tenant }) => {
     const { v, p } = parse(args, "offline?"), file = need(p, 0, "file");
@@ -456,6 +469,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     if (v.say?.length) { for (const s of v.say) if (await turn(s)) break; if (v.json) console.log(JSON.stringify(transcript.map((x) => ({ say: x.say, ...x.step })), null, 2)); }
     else await interactiveLoop(`Testing "${flow.id}". Type as the customer; an empty line ends.`, turn);
   },
+  // ---------------- Chatwoot ----------------
   "chatwoot connect": async ({ args }) => {
     const { v, p } = parse(args, "url account inboxes base-url name status-webhook?", ["url", "account"]);
     const slug = need(p, 0, "slug"), account = Number(v.account), botName = v.name ?? "Replyline", inboxesOpt = v.inboxes ?? "all";
@@ -539,6 +553,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     if (v.say?.length) { for (const s of v.say) { if (!v.json) console.log(`you> ${s}`); await send(s); } if (v.json) console.log(JSON.stringify(results, null, 2)); }
     else await interactiveLoop(`Chatting with ${t.name} as conversation ${conv}. An empty line ends.`, send);
   },
+  // ---------------- config as code & budget ----------------
   "config export": async ({ args, tenant }) => {
     const { v, p } = parse(args, "knowledge?");
     const { exportConfig } = await import("../core/config-io.js");
@@ -552,6 +567,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   "config apply": async ({ args, target }) => {
     const { v, p } = parse(args, "dry-run? prune? y:yes? v:verbose?");
     const { applyConfig, planConfig } = await import("../core/config-io.js");
+    // Only an explicit --tenant retargets a file; REPLYLINE_TENANT must not silently apply it elsewhere.
     const input = readJson(need(p, 0, "file")), opts = { slug: target, prune: Boolean(v.prune) };
     const printPlan = (plan: Awaited<ReturnType<typeof applyConfig>>) => {
       const MARK = { create: "+", update: "~", delete: "-", unchanged: " " } as const;
@@ -639,6 +655,7 @@ export async function runCli(argv: string[], globalTenant?: string) {
       else throw new Error(`Unknown command "${[group, sub].filter(Boolean).join(" ")}". Run \`replyline --help\`.`);
     }
   } catch (e: any) {
+    // With --json, errors are JSON too, so scripts and AI assistants can read them.
     if (wantsJson) console.error(JSON.stringify({ error: { message: String(e.message ?? e) } }));
     else console.error(`Error: ${e.message ?? e}`);
     process.exitCode = 1;

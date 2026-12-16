@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Replyline CLI entry point: zero-overhead dispatcher with lazy-loaded command modules.
+// Replyline CLI entry point: manages tenants, knowledge, tools, evals, flows, config, budgets and the server.
+// Fast paths (`--help`, `--version`, `secrets generate-key`, `serve`) avoid loading unrelated CLI modules.
 import { parseArgs } from "node:util";
 
 export const VERSION = "0.4.0";
@@ -72,6 +73,7 @@ if (cmd === "serve") {
   const { config } = await import("../core/config.js");
   const { values } = parseArgs({ args: argv.slice(1), options: { port: { type: "string", short: "p" } } });
   const port = values.port !== undefined ? Number(values.port) : config.port;
+  // Fail at startup, not on the first webhook: every tenant needs the key to read its secrets.
   const { currentPrivateKey, hasKey } = await import("../core/secrets.js");
   try {
     if (!hasKey()) throw new Error("REPLYLINE_SECRET_KEY is not set. Create one with: replyline secrets generate-key");
@@ -84,8 +86,10 @@ if (cmd === "serve") {
     import("../channels/webhook.js"), import("../core/jobs.js"), import("../core/db.js"),
   ]);
   const server = createApp().listen(port);
+  // Picks up turns left behind by a crash, a deploy or a failure, and retries them.
   const worker = startTurnWorker(runQueuedTurn);
   console.log(`Replyline listening on http://localhost:${port}`);
+  // Deploys send SIGTERM: stop taking work, let turns in progress finish, then close the database.
   let closing = false;
   const shutdown = async (signal: string) => {
     if (closing) return;

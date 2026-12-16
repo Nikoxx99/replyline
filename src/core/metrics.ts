@@ -1,4 +1,5 @@
-// Per-tenant metrics over the event log.
+// Per-tenant metrics over the event log: how much the agent resolves alone, why it hands off
+// to a human, and what customers ask that the knowledge base does not answer yet.
 import { query } from "./db.js";
 
 export type Metrics = {

@@ -1,4 +1,5 @@
 // Per-tenant web panel: review learned FAQs, see metrics and run evals.
+// Access: `replyline tenant panel <slug>` prints a private link; opening it sets a session cookie.
 import { createHash } from "node:crypto";
 import { getTenant, checkPanelToken } from "../core/tenants.js";
 import { listFaqs, approveFaq, rejectFaq } from "../core/learning.js";
@@ -53,6 +54,7 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
   const csrfField = html`<input type="hidden" name="csrf" value="${csrf}">`;
   const flash = FLASH[req.query.get("ok") ?? ""];
 
+  // Reject cross-origin POSTs and require a per-session CSRF token derived from the cookie.
   let form: URLSearchParams | undefined;
   if (req.method === "POST") {
     const origin = req.header("origin");
@@ -60,6 +62,8 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
     form = new URLSearchParams(await req.text());
     if (form.get("csrf") !== csrf) return textRes("This form expired: reload the page.", 403);
   }
+
+  // ---------- FAQs ----------
 
   if (section === "faqs" && req.method === "GET") {
     const qStatus = req.query.get("status") ?? "";
@@ -101,6 +105,8 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
     return redirect(`${base}/faqs?ok=${verb.startsWith("approve") ? "approved" : "rejected"}`);
   }
 
+  // ---------- Metrics ----------
+
   if (section === "metrics" && req.method === "GET") {
     const days = [7, 30, 90].includes(Number(req.query.get("days"))) ? Number(req.query.get("days")) : 30;
     const m = await getMetrics(t.id, days);
@@ -139,6 +145,8 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
     await addDocument(t.id, { title: question, content: `Question: ${question}\nAnswer: ${answer}`, source: "manual", sourceRef: "panel", tags: ["unanswered"] });
     return redirect(`${base}/metrics?ok=added`);
   }
+
+  // ---------- Evals ----------
 
   if (section === "evals" && req.method === "GET") {
     const [cases, runs] = await Promise.all([listCases(t.id), listRuns(t.id, 1)]);

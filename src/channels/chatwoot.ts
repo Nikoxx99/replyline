@@ -1,4 +1,7 @@
-// Chatwoot API clients: ChatwootClient (Agent Bot inside conversations) and ChatwootAdmin (account setup).
+// Chatwoot API clients.
+// - ChatwootClient acts as the Agent Bot inside conversations (replies, notes, labels, teams, attributes).
+// - ChatwootAdmin uses a person's access token, once, to connect Replyline to an account (bot, inboxes, webhook).
+// WhatsApp, Instagram, Messenger and the other channels arrive here already unified by Chatwoot.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Tenant } from "../core/tenants.js";
 
@@ -9,6 +12,7 @@ export class ChatwootError extends Error {
 export type SelectItem = { title: string; value: string };
 export type Priority = "urgent" | "high" | "medium" | "low" | null;
 
+/** One HTTP call to Chatwoot with a timeout. Retries rate limits always, and server errors only when it is safe. */
 async function call(base: string, token: string, method: string, path: string, body: unknown, retrySafe: boolean): Promise<any> {
   const url = `${base.replace(/\/$/, "")}${path}`;
   for (let attempt = 0; ; attempt++) {
@@ -16,6 +20,7 @@ async function call(base: string, token: string, method: string, path: string, b
     try {
       res = await fetch(url, {
         method, signal: AbortSignal.timeout(15_000),
+        // Chatwoot takes the token in api_access_token (and as Bearer in recent versions).
         headers: { "Content-Type": "application/json", api_access_token: token, Authorization: `Bearer ${token}` },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
@@ -34,6 +39,7 @@ async function call(base: string, token: string, method: string, path: string, b
   }
 }
 
+/** Chatwoot sometimes wraps lists in { payload: [...] }. */
 const listOf = (data: any): any[] => (Array.isArray(data) ? data : Array.isArray(data?.payload) ? data.payload : []);
 
 export class ChatwootClient {
@@ -47,27 +53,51 @@ export class ChatwootClient {
     this.token = tenant.chatwoot_bot_token;
   }
   private req(method: string, path: string, body?: unknown, retrySafe = method === "GET") { return call(this.base, this.token, method, path, body, retrySafe); }
+
+  /** Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere. */
   sendMessage(id: number, content: string, items?: SelectItem[]) {
     return this.req("POST", `/conversations/${id}/messages`, items?.length
       ? { content, message_type: "outgoing", private: false, content_type: "input_select", content_attributes: { items } }
       : { content, message_type: "outgoing", private: false });
   }
+
+  /** Internal note visible only to human agents. */
   sendPrivateNote(id: number, content: string) { return this.req("POST", `/conversations/${id}/messages`, { content, message_type: "outgoing", private: true }); }
+
+  /** Hands the conversation to a human: from "pending" (bot) to "open" (agents). */
   setStatus(id: number, status: "open" | "pending" | "resolved" | "snoozed") { return this.req("POST", `/conversations/${id}/toggle_status`, { status }, true); }
+
+  /** Shows "typing..." to the customer while the agent thinks. Best effort. */
   typing(id: number, on: boolean) { return this.req("POST", `/conversations/${id}/toggle_typing_status`, { typing_status: on ? "on" : "off" }, true).catch(() => {}); }
+
+  /**
+   * Adds and removes labels, keeping the ones the conversation already has. Pass the current labels
+   * (the webhook carries them) to save a call; bot tokens can read labels only on Chatwoot 4.15+.
+   */
   async updateLabels(id: number, add: string[] = [], remove: string[] = [], current?: string[]) {
     if (!add.length && !remove.length) return;
     const now = current ?? listOf(await this.req("GET", `/conversations/${id}/labels`));
     await this.req("POST", `/conversations/${id}/labels`, { labels: [...new Set([...now, ...add])].filter((l) => !remove.includes(l)) }, true);
   }
+
+  /** Assigns the conversation to a team and/or an agent (Chatwoot ids). */
   assign(id: number, to: { team_id?: number; assignee_id?: number }) { return this.req("POST", `/conversations/${id}/assignments`, to, true); }
+
   setPriority(id: number, priority: Priority) { return this.req("POST", `/conversations/${id}/toggle_priority`, { priority }, true); }
+
+  /**
+   * Merges custom attributes into the conversation's own (`current` comes from the webhook).
+   * Bot tokens cannot update contacts, so what a flow captures is stored on the conversation.
+   */
   async setConversationAttributes(id: number, attrs: Record<string, unknown>, current: Record<string, unknown> = {}) {
     if (Object.keys(attrs).length) await this.req("POST", `/conversations/${id}/custom_attributes`, { custom_attributes: { ...current, ...attrs } }, true);
   }
+
+  /** Messages of a conversation. Needs a person's access token: Chatwoot never lets bot tokens list messages. */
   async listMessages(id: number): Promise<any[]> { return listOf(await this.req("GET", `/conversations/${id}/messages`)); }
 }
 
+/** Account administration with a person's access token (Profile → Access token). Never stored. */
 export class ChatwootAdmin {
   private readonly base: string;
   constructor(url: string, accountId: number, private token: string) { this.base = `${url.replace(/\/$/, "")}/api/v1/accounts/${accountId}`; }
@@ -77,7 +107,10 @@ export class ChatwootAdmin {
   agentBot(id: number) { return this.req("GET", `/agent_bots/${id}`); }
   createAgentBot(name: string, description: string, outgoing_url: string) { return this.req("POST", "/agent_bots", { name, description, outgoing_url }); }
   updateAgentBot(id: number, patch: { name?: string; description?: string; outgoing_url?: string }) { return this.req("PATCH", `/agent_bots/${id}`, patch); }
+
+  /** Puts the bot on an inbox (null takes it off). */
   setInboxBot(inboxId: number, botId: number | null) { return this.req("POST", `/inboxes/${inboxId}/set_agent_bot`, { agent_bot: botId }); }
+
   async inboxBot(inboxId: number): Promise<{ id?: number; name?: string } | null> {
     const data = await this.req("GET", `/inboxes/${inboxId}/agent_bot`).catch((e) => { if (e instanceof ChatwootError && e.status === 404) return null; throw e; });
     return data?.agent_bot ?? data ?? null;

@@ -1,4 +1,5 @@
-// Learning: resolved conversations propose FAQs, held in a queue until approved by a person.
+// Learning: every resolved conversation proposes FAQs.
+// Nothing enters the knowledge base until a person approves it (CLI or web panel).
 import { complete } from "./llm.js";
 import { getByPrefix, query } from "./db.js";
 import { addDocument } from "./knowledge.js";
@@ -23,6 +24,7 @@ Rules:
 - If there is nothing reusable, return [].
 Return ONLY a JSON array: [{"question": "...", "answer": "..."}]`;
 
+/** Learning on resolve, metered against the tenant. Null when its AI budget is used up (learning just skips). */
 export async function learnOnce(tenant: Tenant, conversationId: number): Promise<LearnedFaq[] | null> {
   try { return await withTenant(tenant, () => learnFromConversation(tenant.id, conversationId)); } catch (e) {
     if (e instanceof BudgetExceededError) return null;
@@ -32,6 +34,7 @@ export async function learnOnce(tenant: Tenant, conversationId: number): Promise
 
 export async function learnFromConversation(tenantId: string, conversationId: number): Promise<LearnedFaq[]> {
   const transcript = await getTranscript(tenantId, conversationId);
+  // Only worth it if someone besides the customer replied.
   if (!transcript.some((m) => m.role === "human" || m.role === "bot")) return [];
   const label = { customer: "Customer", bot: "Assistant", human: "Agent" } as const;
   const raw = await complete(EXTRACT_PROMPT, [{ role: "user", content: transcript.map((m) => `${label[m.role]}: ${m.content}`).join("\n") }]);
@@ -56,6 +59,7 @@ export async function learnFromConversation(tenantId: string, conversationId: nu
 export const listFaqs = async (tenantId: string, status = "pending") =>
   (await query<LearnedFaq>("SELECT * FROM learned_faqs WHERE tenant_id=$1 AND ($2 = 'all' OR status=$2) ORDER BY created_at", [tenantId, status])).rows;
 
+/** Approves a FAQ (optionally corrected) and turns it into a knowledge document. */
 export async function approveFaq(tenantId: string, idOrPrefix: string, edits: { question?: string; answer?: string; reviewer?: string } = {}) {
   const faq = await getByPrefix<LearnedFaq>("learned_faqs", tenantId, idOrPrefix, "FAQ");
   if (faq.status !== "pending") throw new Error(`FAQ ${faq.id.slice(0, 8)} is already ${faq.status}.`);

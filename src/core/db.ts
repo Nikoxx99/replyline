@@ -13,16 +13,21 @@ const makePool = (envKey: string, fallback: number) => {
     connectionTimeoutMillis: 10_000,
     allowExitOnIdle: true,
   });
+  // A connection dropped by Postgres (restart, failover) must not take the process down.
   p.on("error", (e) => console.error("[db] idle connection error:", e.message));
   return p;
 };
 
 export const pool = makePool("DB_POOL_MAX", 15);
-/** Separate connections for per-conversation advisory locks so active turns never starve `pool`. */
+/**
+ * Separate connections for per-conversation locks: the turn holding a lock keeps using `pool`,
+ * so many concurrent conversations never wait on a connection that is never released.
+ */
 export const lockPool = makePool("DB_LOCK_POOL_MAX", 20);
 
 export const closeDb = () => Promise.all([pool.end(), lockPool.end()]);
 export const query = <T extends pg.QueryResultRow = any>(text: string, params: unknown[] = []) => pool.query<T>(text, params);
+/** Formats an array of numbers as pgvector text. */
 export const toVector = (v: number[]) => `[${v.join(",")}]`;
 
 export async function withTx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -52,6 +57,7 @@ const migrationsDir = [join(here, "..", "..", "migrations"), join(here, "..", "m
   .find(existsSync) ?? join(here, "..", "..", "migrations");
 
 export async function migrate(): Promise<string[]> {
+  // One migrator at a time: several replicas (or test processes) may start together.
   const lock = await pool.connect();
   try {
     await lock.query("SELECT pg_advisory_lock(hashtextextended('replyline:migrate', 0))");
