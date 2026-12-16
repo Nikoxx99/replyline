@@ -32,16 +32,24 @@ export const toVector = (v: number[]) => `[${v.join(",")}]`;
 
 export async function withTx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let discard = false;
+  const onError = (e: Error) => {
+    discard = true;
+    console.error("[db] transaction connection error:", e.message);
+  };
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
     const out = await fn(client);
     await client.query("COMMIT");
     return out;
   } catch (e) {
-    await client.query("ROLLBACK");
+    // A broken socket can also fail the rollback. Preserve the original error.
+    await client.query("ROLLBACK").catch(() => { discard = true; });
     throw e;
   } finally {
-    client.release();
+    client.off("error", onError);
+    client.release(discard);
   }
 }
 
@@ -58,24 +66,18 @@ const migrationsDir = [join(here, "..", "..", "migrations"), join(here, "..", "m
 
 export async function migrate(): Promise<string[]> {
   // One migrator at a time: several replicas (or test processes) may start together.
-  const lock = await pool.connect();
-  try {
-    await lock.query("SELECT pg_advisory_lock(hashtextextended('replyline:migrate', 0))");
-    await query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
-    const done = new Set((await query<{ name: string }>("SELECT name FROM schema_migrations")).rows.map((r) => r.name));
+  return withTx(async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended('replyline:migrate', 0))");
+    await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
+    const done = new Set((await c.query<{ name: string }>("SELECT name FROM schema_migrations")).rows.map((r) => r.name));
     const applied: string[] = [];
     for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
       if (done.has(file)) continue;
       const sql = readFileSync(join(migrationsDir, file), "utf8").replaceAll("{{EMBEDDING_DIM}}", String(config.embeddingDim));
-      await withTx(async (c) => {
-        await c.query(sql);
-        await c.query("INSERT INTO schema_migrations(name) VALUES ($1)", [file]);
-      });
+      await c.query(sql);
+      await c.query("INSERT INTO schema_migrations(name) VALUES ($1)", [file]);
       applied.push(file);
     }
     return applied;
-  } finally {
-    await lock.query("SELECT pg_advisory_unlock(hashtextextended('replyline:migrate', 0))").catch(() => {});
-    lock.release();
-  }
+  });
 }

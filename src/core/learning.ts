@@ -3,7 +3,8 @@
 import { complete } from "./llm.js";
 import { getByPrefix, query } from "./db.js";
 import { addDocument } from "./knowledge.js";
-import { getTranscript, logEvent, redact } from "./conversations.js";
+import { getTranscript, logEvent } from "./conversations.js";
+import { redact } from "./redact.js";
 import { BudgetExceededError, withTenant } from "./budget.js";
 import type { Tenant } from "./tenants.js";
 export { redact };
