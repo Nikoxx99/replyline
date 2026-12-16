@@ -3,7 +3,7 @@
 // Fast paths (`--help`, `--version`, `secrets generate-key`, `serve`) avoid loading unrelated CLI modules.
 import { parseArgs } from "node:util";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 const HELP = `Usage: replyline [options] [command]
 
