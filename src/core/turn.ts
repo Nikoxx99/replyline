@@ -322,7 +322,9 @@ async function deliver(tenant: Tenant, conversationId: number, ctx: TurnContext,
       throw e;
     }
   }
-  await commitTurn(tenant.id, conversationId, { ...plan.commit, job });
+  // The plan answers the messages of its own version: if newer ones arrived (even while it waited for a retry),
+  // the turn stays for them instead of being deleted with this one.
+  await commitTurn(tenant.id, conversationId, { ...plan.commit, job: job && { ...job, version: plan.version ?? job.version } });
   if (job) forgetClaim(job);
   return { ...plan.result, burstIds: plan.commit.burstIds };
 }
@@ -342,7 +344,10 @@ export async function processTurn(
     return withConversationTurn(tenant.id, conversationId, async (turn) => {
       const plan = await think(tenant, conversationId, ctx, channel, turn, opts);
       if (!plan) return { action: "grouped" } as const;
-      if (job && !(await saveState(job, { plan, next: 0 }))) return CANCELLED;
+      if (job) {
+        plan.version = job.version;
+        if (!(await saveState(job, { plan, next: 0 }))) return CANCELLED;
+      }
       return deliver(tenant, conversationId, ctx, channel, plan, opts, true);
     });
   });
@@ -384,7 +389,7 @@ export async function giveUp(tenant: Tenant, conversationId: number, ctx: TurnCo
   const text = tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE;
   const reason = "Replyline failed to answer";
   const plan: Plan = {
-    id: randomUUID(), handoff: true, fallback: true,
+    id: randomUUID(), handoff: true, fallback: true, version: job?.version,
     deliveries: handoffDeliveries(tenant, {
       text, note: `Replyline could not answer after ${config.turnMaxAttempts} attempts and handed the conversation over. Last error: ${message}`,
     }, true),

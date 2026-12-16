@@ -49,6 +49,8 @@ export type Delivery =
 /** A computed answer, saved before anything is sent. A retry delivers it again from where it stopped. */
 export type TurnPlan = {
   id: string;
+  /** The turn version the plan answers. Messages that arrived after it get their own turn once it is delivered. */
+  version?: number;
   deliveries: Delivery[];
   /** What to store once everything was delivered (see commitTurn). */
   commit: Record<string, unknown>;

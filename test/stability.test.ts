@@ -746,3 +746,19 @@ test("[R44] /ready reports the queue, for monitoring", async () => {
   assert.ok(body.queue.pending >= 1);
   assert.equal(typeof body.queue.oldest_seconds, "number");
 });
+
+test("a message that arrives while a saved answer waits for its retry gets its own answer", async () => {
+  let failed = false;
+  world.state.rule = (c) => {
+    if (isReply(91)(c) && !failed) {
+      failed = true;
+      return { status: 500 };
+    }
+  };
+  assert.equal((await handleEvent(tenant, incoming(91, "do you ship to Canada?"))).action, "failed");
+  // The customer writes again before the retry: the saved plan answers the first message only.
+  await receive(tenant, incoming(91, "and to Mexico?"));
+  await drain(2);
+  assert.equal(await unanswered(91), 0, "the second message was dropped with the first turn");
+  assert.ok(world.replies(91).some((r) => /Mexico/.test(r)));
+});
