@@ -270,7 +270,7 @@ export function render(template: string, scope: Record<string, unknown>): string
   });
 }
 
-const EMAIL_RE = /[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>().,;:]{2,}/;
+const EMAIL_RE = /[^\s@<>()]{1,64}@[^\s@<>()]{1,255}\.[^\s@<>().,;:]{2,63}/;
 const PHONE_RE = /\+?\d[\d\s().-]{5,18}\d/;
 const NUMBER_RE = /-?\d+(?:[.,]\d+)?/;
 
@@ -282,7 +282,7 @@ export function extract(reply: string, v: ValidationT): string | null {
   if (v === "number") return s.match(NUMBER_RE)?.[0] ?? null;
   if (v === "email") return s.match(EMAIL_RE)?.[0] ?? null;
   if (v === "phone") { const m = s.match(PHONE_RE)?.[0]; return m && m.replace(/\D/g, "").length >= 7 ? m.replace(/[\s().-]/g, "") : null; }
-  const m = s.match(new RegExp(v.pattern, v.flags));
+  const m = s.slice(0, 1_000).match(new RegExp(v.pattern, v.flags));
   return m ? (m[1] ?? m[0]) : null;
 }
 
@@ -386,7 +386,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
           if (c.exists !== undefined) return c.exists === (v.trim() !== "");
           if (c.equals !== undefined) return normalize(v) === normalize(c.equals);
           if (c.contains !== undefined) return normalize(v).includes(normalize(c.contains));
-          if (c.matches !== undefined) return new RegExp(c.matches, "i").test(v);
+          if (c.matches !== undefined) return new RegExp(c.matches, "i").test(v.slice(0, 1_000));
           return v.trim() !== "";
         });
         current = hit ? hit.next : node.else;

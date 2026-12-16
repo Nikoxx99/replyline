@@ -37,6 +37,7 @@ const server = createServer(async (req, res) => {
   };
   if (url.startsWith("/api/v1/")) {
     calls.push({ method: req.method!, url, body });
+    if (req.method === "GET" && /\/conversations\/\d+$/.test(url)) return json(200, { custom_attributes: { plan: "gold" } });
     if (url.endsWith("/agent_bots") && req.method === "GET") return json(200, []);
     if (url.endsWith("/agent_bots") && req.method === "POST") {
       return json(200, { id: 9, name: body.name, outgoing_url: body.outgoing_url, access_token: "bot-from-connect", secret: "hmac-from-connect" });
@@ -114,7 +115,8 @@ test("a WhatsApp conversation walks the menu with buttons, a question, a tool an
   const out = replies(100).slice(-2).map((c) => c.body.content);
   assert.equal(out[0], "Order 4521: in transit. Tracking: TRK-4521.");
   assert.match(out[1], /^Anything else\?/);
-  assert.ok(posted(100).some((c) => c.url.endsWith("/custom_attributes") && c.body.custom_attributes.order_number === "4521"));
+  assert.ok(posted(100).some((c) => c.url.endsWith("/custom_attributes") && c.body.custom_attributes.order_number === "4521"
+    && c.body.custom_attributes.plan === "gold"));
 
   // A question beside the menu: the AI agent answers it and the menu stays.
   await handleEvent(tenant, wa(100, "do you ship to Canada?"));

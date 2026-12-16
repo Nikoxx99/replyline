@@ -70,13 +70,24 @@ export class ChatwootClient {
   /** Shows "typing..." to the customer while the agent thinks. Best effort. */
   typing(id: number, on: boolean) { return this.req("POST", `/conversations/${id}/toggle_typing_status`, { typing_status: on ? "on" : "off" }, true).catch(() => {}); }
 
-  /**
-   * Adds and removes labels, keeping the ones the conversation already has. Pass the current labels
-   * (the webhook carries them) to save a call; bot tokens can read labels only on Chatwoot 4.15+.
-   */
+  // Chatwoot replaces the entire field. Only use the webhook snapshot when an older
+  // Chatwoot denies bot reads. A failed or malformed read must never erase newer values.
+  private async readCurrent<T>(path: string, select: (data: any) => T, snapshot?: T): Promise<T> {
+    try {
+      return select(await this.req("GET", path));
+    } catch (e) {
+      if (snapshot !== undefined && e instanceof ChatwootError && (e.status === 401 || e.status === 403)) return snapshot;
+      throw e;
+    }
+  }
+
   async updateLabels(id: number, add: string[] = [], remove: string[] = [], current?: string[]) {
     if (!add.length && !remove.length) return;
-    const now = current ?? listOf(await this.req("GET", `/conversations/${id}/labels`));
+    const now = await this.readCurrent(`/conversations/${id}/labels`, (data) => {
+      const labels = Array.isArray(data) ? data : data?.payload;
+      if (!Array.isArray(labels)) throw new Error("Chatwoot returned invalid conversation labels.");
+      return labels;
+    }, current);
     await this.req("POST", `/conversations/${id}/labels`, { labels: [...new Set([...now, ...add])].filter((l) => !remove.includes(l)) }, true);
   }
 
@@ -89,8 +100,14 @@ export class ChatwootClient {
    * Merges custom attributes into the conversation's own (`current` comes from the webhook).
    * Bot tokens cannot update contacts, so what a flow captures is stored on the conversation.
    */
-  async setConversationAttributes(id: number, attrs: Record<string, unknown>, current: Record<string, unknown> = {}) {
-    if (Object.keys(attrs).length) await this.req("POST", `/conversations/${id}/custom_attributes`, { custom_attributes: { ...current, ...attrs } }, true);
+  async setConversationAttributes(id: number, attrs: Record<string, unknown>, current?: Record<string, unknown>) {
+    if (!Object.keys(attrs).length) return;
+    const now = await this.readCurrent(`/conversations/${id}`, (data) => {
+      const values = data?.custom_attributes;
+      if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Chatwoot returned invalid conversation attributes.");
+      return values;
+    }, current);
+    await this.req("POST", `/conversations/${id}/custom_attributes`, { custom_attributes: { ...now, ...attrs } }, true);
   }
 
   /** Messages of a conversation. Needs a person's access token: Chatwoot never lets bot tokens list messages. */

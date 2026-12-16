@@ -5,16 +5,19 @@ import { createSchema, dropSchema } from "./stability-env.js";
 import { test, after, afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { closeDb, migrate, query } from "../src/core/db.js";
+import { closeDb, migrate, query, withTx } from "../src/core/db.js";
 import { config } from "../src/core/config.js";
 import { createTenant, getTenant, rotateApiKey, updateSettings, type Tenant } from "../src/core/tenants.js";
-import { addDocument } from "../src/core/knowledge.js";
+import { addDocument, search, updateDocument } from "../src/core/knowledge.js";
+import { answer } from "../src/core/agent.js";
+import { messageText } from "../src/core/media.js";
+import { ChatwootClient } from "../src/channels/chatwoot.js";
 import { addTool, deleteTool, getTool, runTool } from "../src/core/tools.js";
-import { checkFlow, saveFlow } from "../src/core/flows.js";
+import { checkFlow, extract, saveFlow } from "../src/core/flows.js";
 import { claimDueTurns } from "../src/core/jobs.js";
 import { redact } from "../src/core/learning.js";
 import { createApp, handleEvent, receive, runQueuedTurn, verifyChatwootSignature } from "../src/channels/webhook.js";
-import { gate, human, incoming, receipt, newId, startWorld, statusChanged, until, type Call } from "./stability-helpers.js";
+import { gate, human, incoming, lastUserText, receipt, newId, startWorld, statusChanged, until, type Call } from "./stability-helpers.js";
 
 await createSchema();
 await migrate();
@@ -508,24 +511,30 @@ bug("R23", "a turn that keeps killing the process ends with a person", async () 
   assert.deepEqual(world.statuses(63), ["open"], "attempt 51 runs as if it were the first");
 });
 
-bug("R24", "a very long message does not freeze the process for everyone", async () => {
+test("[R24] a very long message does not freeze the process for everyone", async () => {
   const started = performance.now();
-  redact("a".repeat(60_000));
+  const long = "a".repeat(60_000);
+  assert.equal(redact(long), long.slice(0, 2_000));
   const ms = performance.now() - started;
   assert.ok(ms < 100, `the event loop was blocked for ${Math.round(ms)} ms by 60,000 characters (Chatwoot accepts 150,000: 6 times longer)`);
+  assert.equal(extract(long, "email"), null);
+  assert.equal(extract(long, { pattern: ".+" })?.length, 1_000);
 });
 
-bug("R25", "an embeddings provider that hangs fails the turn on time", async () => {
+test("[R25] a stalled embedding request times out and the turn uses full text", async () => {
   Object.assign(config, { llmProvider: "openai", embeddingProvider: "openai", openaiBaseUrl: `${world.base}/openai`, llmTimeoutMs: 500 });
   const g = gate();
   world.state.rule = async (c) => {
     if (c.action === "embeddings") await g.open;
   };
-  const turn = handleEvent(tenant, incoming(65, "what about hanging embeddings?"));
+  const turn = handleEvent(tenant, incoming(65, "what about hanging embeddings? OR Canada"));
   const result = await within(turn, 3000);
   g.release();
   await turn;
   assert.notEqual(result, "late", "the turn holds its lock, its lease and a database connection until the socket gives up (5 minutes)");
+  assert.equal(world.replies(65).length, 1);
+  assert.ok(world.calls.some((c) => c.action === "embeddings"));
+  assert.match(JSON.stringify(world.calls.find((c) => c.action === "responses")?.body.input), /8 business days/);
 });
 
 bug("R26", "a customer who keeps writing still gets an answer", async () => {
@@ -594,7 +603,7 @@ bug("R31", "a conversation active in agent mode does not fall back to the menu a
   assert.match(last[1], /^From our information/, "two hours after the last answer, the customer asked a question and got the menu");
 });
 
-bug("R32", "labels added in Chatwoot after the webhook survive the handoff", async () => {
+test("[R32] labels added in Chatwoot after the webhook survive the handoff", async () => {
   await settings({ handoff_labels: ["bot-handoff"] });
   world.state.rule = (c) => (c.action === "labels" && c.method === "GET" ? { json: { payload: ["vip"] } } : undefined);
   // The webhook carried no labels; an automation added "vip" while the model was thinking.
@@ -623,14 +632,17 @@ bug("R34", "a flow whose tool was deleted follows on_error", async () => {
   }
 });
 
-bug("R35", "a huge message is cut before it reaches the embeddings model", async () => {
+test("[R35] a huge message is cut before it reaches the embeddings model", async () => {
   Object.assign(config, { llmProvider: "openai", embeddingProvider: "openai", openaiBaseUrl: `${world.base}/openai` });
   // Words, so the redaction regex (R24) stays fast here.
   await handleEvent(tenant, incoming(77, "do you ship to Canada? ".repeat(2500)));
   const sent = world.calls.find((c) => c.action === "embeddings")!;
-  const size = String([].concat(sent.body.input)[0]).length;
-  // text-embedding-3-small rejects more than 8,192 tokens (about 30,000 characters) with a 400, on every retry.
-  assert.ok(size <= 30_000, `${size} characters sent to a model that takes about 30,000`);
+  assert.equal([sent.body.input].flat()[0], "do you ship to Canada? ".repeat(2500).trim().slice(-8_000));
+  const current = "words ".repeat(5_000) + "newest";
+  await answer(tenant, [{ role: "user", content: "prior ".repeat(1_000) }], current);
+  const { input } = world.calls.filter((c) => c.action === "responses").at(-1)!.body;
+  assert.equal(lastUserText({ input }), current.slice(-20_000));
+  assert.equal(lastUserText({ input: input.slice(0, -1) }), "prior ".repeat(1_000).slice(-4_000));
 });
 
 bug("R36", "a conversation resolved twice at once is learned once", async () => {
@@ -639,4 +651,88 @@ bug("R36", "a conversation resolved twice at once is learned once", async () => 
   await Promise.all([handleEvent(tenant, statusChanged(78, "resolved")), handleEvent(tenant, statusChanged(78, "resolved"))]);
   const { rows } = await query("SELECT count(*)::int AS n FROM learned_faqs WHERE conversation_id=78");
   assert.equal(rows[0].n, 1);
+});
+
+test("[R11] media retries only temporary failures and only when another attempt is available", async () => {
+  const payload = { attachments: [{ file_type: "audio", data_url: `${world.base}/media/retry.ogg` }] };
+  for (const status of [408, 429, 503]) {
+    world.state.rule = () => ({ status });
+    await assert.rejects(messageText(payload, { finalAttempt: false }), new RegExp(`download returned ${status}`));
+    assert.match((await messageText(payload, { finalAttempt: true })).text, /could not be processed/);
+    assert.match((await messageText(payload)).text, /could not be processed/);
+  }
+  world.state.rule = () => ({ status: 404 });
+  assert.match((await messageText(payload, { finalAttempt: false })).text, /could not be processed/);
+  world.state.rule = undefined;
+  assert.match((await messageText(payload, { finalAttempt: false })).text, /transcript of retry/);
+});
+
+test("[R25] a stalled transcription times out and can be retried", async () => {
+  Object.assign(config, { transcriptionProvider: "openai", openaiBaseUrl: `${world.base}/openai`, llmTimeoutMs: 300 });
+  const payload = { attachments: [{ file_type: "audio", data_url: `${world.base}/media/slow.ogg` }] };
+  world.state.rule = (c) => c.action === "transcriptions" ? { delayMs: 2_000, json: { text: "late" } } : undefined;
+  const started = performance.now();
+  await assert.rejects(messageText(payload, { finalAttempt: false }), /timeout|timed out|aborted/i);
+  assert.ok(performance.now() - started < 1_500);
+  assert.ok(world.calls.some((c) => c.action === "transcriptions"));
+});
+
+test("[R32] only an access refusal permits writing from the webhook snapshot", async () => {
+  const client = new ChatwootClient(tenant);
+  world.state.rule = (c) => c.method === "GET" ? { status: 403 } : undefined;
+  await client.updateLabels(81, ["new"], ["remove"], ["old", "remove"]);
+  await client.setConversationAttributes(81, { order: 1 }, { tier: "gold" });
+  assert.deepEqual(world.calls.filter((c) => c.method === "POST").map((c) => c.body), [
+    { labels: ["old", "new"] }, { custom_attributes: { tier: "gold", order: 1 } },
+  ]);
+  world.reset();
+  world.state.rule = () => ({ status: 503 });
+  await assert.rejects(client.updateLabels(81, ["new"], [], ["old"]), /503/);
+  assert.ok(world.calls.every((c) => c.method === "GET"));
+});
+
+test("[R38] losing an idle transaction client preserves the first failure and the pool recovers", async () => {
+  const original = new Error("indexing failed");
+  await assert.rejects(withTx(async (client) => {
+    const { rows } = await client.query("SELECT pg_backend_pid() AS pid");
+    const disconnected = new Promise<void>((resolve) => client.once("error", () => resolve()));
+    await query("SELECT pg_terminate_backend($1)", [rows[0].pid]);
+    assert.notEqual(await within(disconnected, 3_000), "late");
+    throw original;
+  }), (error) => error === original);
+  assert.equal(await withTx(async (c) => (await c.query("SELECT 1 AS n")).rows[0].n), 1);
+});
+
+test("[R38] a concurrent edit during embedding cannot leave stale chunks", async () => {
+  const doc = await addDocument(tenant.id, { title: "Stock", content: "In stock" });
+  Object.assign(config, { embeddingProvider: "openai", openaiBaseUrl: `${world.base}/openai` });
+  const g = gate();
+  world.state.rule = async (c) => { if (c.action === "embeddings") await g.open; };
+  const stale = updateDocument(tenant.id, doc.id, { content: "Sold out" });
+  try {
+    await world.seen((c) => c.action === "embeddings");
+    Object.assign(config, { embeddingProvider: "fake" });
+    assert.notEqual(await within(updateDocument(tenant.id, doc.id, { title: "Inventory" }), 3_000), "late");
+  } finally { g.release(); }
+  await assert.rejects(stale, /changed during indexing/);
+  const result = await query("SELECT content FROM chunks WHERE tenant_id=$1 AND document_id=$2", [tenant.id, doc.id]);
+  assert.deepEqual(result.rows, [{ content: "Inventory\nIn stock" }]);
+});
+
+test("[R42] vector search fills all 40 slots even when another tenant owns the nearest vectors", async () => {
+  const large = await createTenant({ slug: "catalog", name: "Large catalog" });
+  const doc = await addDocument(large.id, { title: "Catalog", content: "" });
+  const other = await addDocument(tenant.id, { title: "Other", content: "" });
+  // The fake OpenAI endpoint returns [1,0,...]. The first 150 neighbors all fail the tenant filter.
+  await query(`INSERT INTO chunks (tenant_id, document_id, position, content, embedding, tsv)
+    SELECT CASE WHEN i <= 150 THEN $1::uuid ELSE $2::uuid END,
+           CASE WHEN i <= 150 THEN $3::uuid ELSE $4::uuid END, i, 'item ' || i,
+           (ARRAY[1.0, i / 1000.0]::real[] || array_fill(0::real, ARRAY[$5::int - 2]))::vector, ''::tsvector
+    FROM generate_series(1,8150) i`, [tenant.id, large.id, other.id, doc.id, config.embeddingDim]);
+  // Both statistics matter. With default document counts the planner may skip HNSW entirely.
+  await query("ANALYZE chunks; ANALYZE documents");
+  Object.assign(config, { embeddingProvider: "openai", openaiBaseUrl: `${world.base}/openai` });
+  const hits = await search(large.id, "vectoronly", 40);
+  assert.equal(hits.length, 40);
+  assert.ok(hits.every((h) => h.document_id === doc.id));
 });

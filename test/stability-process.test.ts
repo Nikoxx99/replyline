@@ -203,7 +203,7 @@ bug("R37", "SIGTERM lets an HTTP API request in progress get its answer", async 
   assert.equal(await request, 200);
 });
 
-bug("R38", "a database restart while the panel saves an answer does not take the server down", async () => {
+test("[R38] a database restart while the panel saves an answer does not take the server down", async () => {
   const s = await serve({ EMBEDDING_PROVIDER: "openai", OPENAI_BASE_URL: `${world.base}/openai` });
   const g = gate();
   world.state.rule = async (c) => {
@@ -221,8 +221,10 @@ bug("R38", "a database restart while the panel saves an answer does not take the
   await Promise.race([s.exited, sleep(2000)]);
   g.release();
   const code = s.child.exitCode;
-  await saving;
+  const result = await saving;
   assert.equal(code, null, `the whole process ended with code ${code}: ${s.log().match(/.*Unhandled 'error'.*|error: terminating.*/)?.[0]}`);
+  assert.notEqual(result, "connection lost");
+  assert.equal((await query("SELECT status FROM learned_faqs WHERE tenant_id=$1 AND id=$2", [tenant.id, rows[0].id])).rows[0].status, "approved");
 });
 
 test("six replicas migrating an empty database at once all succeed", async () => {
