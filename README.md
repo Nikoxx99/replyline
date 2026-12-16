@@ -436,6 +436,14 @@ Runs everything with fake models, a real Postgres and a fake server that plays C
 
 ## Roadmap
 
+Done in v0.6:
+
+- [x] Retries that never repeat: saved plans, Chatwoot delivery receipts and idempotent tool calls.
+- [x] No conversation dropped by a Chatwoot or model outage; deploys that finish the answers in progress.
+- [x] Takeovers that hold against late webhooks and failed status changes; HTTP API answers that can be fetched again.
+- [x] `replyline init` and `replyline doctor`, `--json` everywhere, and a Docker Compose that shuts down cleanly.
+- [x] Every finding of the reliability audit fixed and covered by tests that run on every PR (kill -9, SIGTERM, replicas, outages).
+
 Done in v0.5:
 
 - [x] Monthly AI budgets per tenant, with usage per day.
@@ -468,9 +476,10 @@ Done in v0.2:
 
 Next:
 
-- [ ] Config as code: `replyline export ./bot` and `apply ./bot --dry-run` for settings, flows, tools and evals.
+- [ ] Answer the first message when an entry flow starts, instead of only showing the menu.
+- [ ] Alerts when the queue gets stuck or handoffs spike, and a screen to read conversations.
 - [ ] Multi-turn evals that also cover flows.
-- [ ] Usage and cost limits per tenant, with a fallback model.
+- [ ] A fallback model from another provider when the main one is down.
 - [ ] More channels without Chatwoot (WhatsApp Cloud API, Telegram) on the same `Channel` interface.
 - [ ] Scheduled refresh of web pages, not only with `kb refresh`.
 - [ ] OCR for scanned PDFs.
