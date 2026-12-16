@@ -421,14 +421,19 @@ Runs everything with fake models, a real Postgres and a fake server that plays C
 
 ## Roadmap
 
+Done in v0.5:
+
+- [x] Monthly AI budgets per tenant, with usage per day.
+- [x] Config as code: `config export` / `config apply` with a plan, no secrets in the file, and `--prune`.
+- [x] Leaner and faster: 4 fewer dependencies, a 33 MiB Docker image, a CLI that starts in ~50 ms, and fewer database round trips per message.
+- [x] Published on npm (`replyline`), GitHub Packages and GHCR (`ghcr.io/nikoxx99/replyline`), with a project site.
+
 Done in v0.4:
 
 - [x] Channel-agnostic core, with Chatwoot built in and an HTTP API channel for any app.
 - [x] Menu flows with buttons, validation, tools, Chatwoot actions and AI or human handoffs.
 - [x] Durable turns: no message lost to a crash or a deploy, retries, and a person as the last resort.
 - [x] `chatwoot connect`, signed webhooks, human takeover, handoff routing, inbox and label filters, loop guard.
-- [x] Monthly AI budgets per tenant, with usage per day.
-- [x] Config as code: `config export` / `config apply` with a plan, no secrets in the file, and `--prune`.
 - [x] Server-bound tool parameters and safer tool calls.
 
 Done in v0.3:
