@@ -2,11 +2,10 @@
 
 Audited version: v0.5.0 (`edb7e72`). Question: can a business with 10,000 messages a day run Replyline in production, and is it reliable all the time?
 
-Findings R01 to R38 have tests that reproduce them. The other five do not: R39 was checked with `dash`, R40 and R41 come from the load and chaos runs, R42 from a separate experiment, and R44 from reading the code. The fixes are proposals; none has been applied or run.
+Findings R01 to R38 have tests that reproduce them. The other five do not: R39 was checked with `dash`, R40 and R41 come from the load and chaos runs, R42 from a separate experiment, and R44 from reading the code. **Status (v0.6):** every finding is fixed. The tests that reproduced them now check the fixes and run with `pnpm test` on every PR; see [Status after the fixes](#status-after-the-fixes). The sections below keep the original analysis.
 
 ```bash
-pnpm exec tsx --test test/stability.test.ts test/stability-process.test.ts                     # bugs are marked todo: exit code 0
-STABILITY_STRICT=1 pnpm exec tsx --test test/stability.test.ts test/stability-process.test.ts  # the same bugs fail: use it to check a fix
+pnpm exec tsx --test test/stability.test.ts test/stability-process.test.ts                     # every [Rxx] test checks its fix
 pnpm build && node scripts/load-chatwoot.mjs                                                   # load, with every message followed to its answer
 pnpm build && node scripts/chaos-kill.mjs --mode kill|deploy|database|chatwoot|model           # the same load while things break
 ```
@@ -106,6 +105,22 @@ Severity: **critical** loses messages, repeats actions or silences the bot in ev
 | 34 | R34 | low | A flow whose tool was deleted ignores `on_error` | `src/core/turn.ts:175-178` |
 | 35 | R42 | low | Search misses results for tenants with more than about 5,000 chunks | `src/core/knowledge.ts:164` |
 | 36 | R36 | low | Two "resolved" webhooks at once propose the same FAQs twice | `src/channels/webhook.ts:161-167` |
+
+### Status after the fixes
+
+| Finding | How it was fixed |
+|---|---|
+| R37, R39, R40 | `serve` stops gracefully: `/ready` turns 503, turns and HTTP API requests in progress finish, turns still waiting for their burst stay for another instance, and claims are given back at once. Compose runs the server with `exec` and a 70-second grace period; the deploy notes give the connection budget. |
+| R02, R07, R41 | Failures are classified. A model outage (429, 5xx, timeouts) is waited out for 10 minutes before attempts count. After the last attempt the handoff is a saved plan: the turn exists until a person has the conversation, and a Chatwoot outage only delays it (up to a day). |
+| R12, R13, R14 | Turns save their answer as a plan before sending and their progress after each step; retries continue the plan. Bot messages carry `content_attributes.replyline` and Chatwoot's report of them is a receipt. POST tool results are kept per turn and sent with an `Idempotency-Key`. |
+| R03, R08, R19, R20, R27 | Each claim has its own id (`claimed_by`), versions come from a sequence, the lease is renewed while the turn runs, a failed turn is released by its claim, and a handoff in progress is not cancelled by its own status change. Every step checks the turn is still ours. |
+| R15, R16, R17, R33 | Replies with files take over; Replyline keeps its own memory of takeovers (`conversation_state`); leaving the bot closes the customer's unanswered messages. |
+| R05, R18, R21 | The HTTP API stores each answer on its message and returns it for a repeated id, checks for a takeover before answering, and queues requests per conversation before taking a lock connection. |
+| R06, R10 | Text is cleaned of NUL characters and half emoji before it reaches Postgres. |
+| R09, R26, R28, R29, R30, R31, R34, R36 | The burst is read apart from the history and in Chatwoot's order, capped at 20 seconds from its first message; a flow takes the message that fits the node; contact data comes from the conversation; agent mode stays alive while it is used; a missing tool follows `on_error`; resolved conversations are learned once under a lock. |
+| R22, R23 | A turn that cannot start (no Chatwoot setup) fails with an error and ends; a turn that keeps killing the process goes to a person. |
+| R11, R24, R25, R32, R35, R38, R42 | Temporary media errors retry; redaction and regexes work on bounded text; embeddings and transcription have timeouts and search falls back to full text; labels and attributes are read before writing; long messages are cut; transactions survive dropped connections; vector search fills its candidates. |
+| R44 | `/ready` returns the queue (pending, running, retrying, oldest) and the worker's last poll. |
 
 ### Fixed by v0.5.0
 

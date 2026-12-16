@@ -49,7 +49,8 @@ The HTTP API channel follows the same steps 5 to 9 inside the request, with a `C
 - `learned_faqs`: what was learned, with status `pending`, `approved` or `rejected`.
 - `agent_tools`: each tenant's tools (URL, method, parameters, and headers encrypted in `headers_enc`).
 - `eval_cases` and `eval_runs`: test questions and the results of each run.
-- `turn_jobs`: one pending turn per conversation (`run_at`, `version`, lease in `locked_until`, `attempts`, `last_error`, and the webhook's context).
+- `turn_jobs`: one pending turn per conversation (`run_at`, `version` from a sequence, lease in `locked_until` held by `claimed_by`, `attempts`, `last_error`, the webhook's context, and `state`: the saved plan, how far its delivery got, Chatwoot's receipts and the results of tool calls that change data).
+- `conversation_state`: Replyline's own memory of a takeover (when a person last handled the conversation and their last message id), so late webhooks or a failed move to Open never wake the bot.
 - `flows` and `flow_sessions`: each tenant's flows (JSON, versioned) and where each conversation is in them, with what it captured.
 - `channel_conversations`: conversations of channels other than Chatwoot, their negative internal id and who handles them (`bot`, `human`, `resolved`).
 - `llm_usage`: model calls, input/output/embedding tokens and cost per tenant and day (UTC), for budgets and `replyline usage`.

@@ -36,9 +36,12 @@ async function call(base: string, token: string, method: string, path: string, b
     }
     const text = await res.text();
     if (!res.ok) {
-      // Error pages can echo submitted webhook secrets. Retain only the known authorization distinction.
+      // Error pages can echo submitted webhook secrets: keep only Chatwoot's own short error message (a closed
+      // WhatsApp window, a missing permission), which is what an operator needs to read in the event log.
+      let said = "";
+      try { const j = JSON.parse(text); said = String(j?.message ?? j?.error ?? (Array.isArray(j?.errors) ? j.errors.join(", ") : "")); } catch {}
       const reason = /Access to this endpoint is not authorized for bots/i.test(text)
-        ? "This endpoint is not authorized for bots." : res.statusText;
+        ? "This endpoint is not authorized for bots." : said.replace(/https?:\/\/\S+/g, "[url]").slice(0, 200) || res.statusText;
       throw new ChatwootError(`Chatwoot ${method} ${url} returned ${res.status}: ${reason}`, res.status);
     }
     try { return text ? JSON.parse(text) : {}; } catch { return {}; }

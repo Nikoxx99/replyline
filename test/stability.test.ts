@@ -1,6 +1,6 @@
 // Stability audit, in process: what Replyline guarantees under failure (plain tests) and what it does not yet
-// (tests marked with `todo` and the finding id of docs/reliability-audit.md; they fail on purpose until the fix).
-// STABILITY_STRICT=1 turns the todo tests into normal ones, to check a fix.
+// Each test named [Rxx] reproduces a finding of docs/reliability-audit.md and checks its fix. A new finding goes in
+// with `bug(...)`: a `todo` test that fails on purpose until the fix (STABILITY_STRICT=1 makes it count).
 import { createSchema, dropSchema } from "./stability-env.js";
 import { test, after, afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -247,7 +247,7 @@ test("a failure between storing the message and creating its turn does not lose 
   }
 });
 
-bug("R02", "a Chatwoot outage longer than the retries does not drop the conversation", async () => {
+test("[R02] a Chatwoot outage longer than the retries does not drop the conversation", async () => {
   world.state.rule = (c) => (c.conv === 21 ? { status: 503 } : undefined);
   await handleEvent(tenant, incoming(21, "do you ship to Canada?"));
   await drain(2);
@@ -259,7 +259,7 @@ bug("R02", "a Chatwoot outage longer than the retries does not drop the conversa
   assert.ok(later.some((c) => isReply(21)(c) || c.action === "toggle_status"), "nobody ever answers: not the bot, not a person");
 });
 
-bug("R03", "a new message is not lost when the previous turn was cancelled and its row reused", async () => {
+test("[R03] a new message is not lost when the previous turn was cancelled and its row reused", async () => {
   const g = holdOrder(22);
   const first = handleEvent(tenant, incoming(22, ORDER(22)));
   await world.seen((c) => c.url === "/biz/orders/22");
@@ -294,7 +294,7 @@ test("a voice note that arrives while the previous one is being transcribed is a
   assert.match(asked, /Mexico/, "the second voice note was marked as answered while it was still empty text");
 });
 
-bug("R05", "the HTTP API returns the answer again when the app did not get the first response", async () => {
+test("[R05] the HTTP API returns the answer again when the app did not get the first response", async () => {
   const body = { conversation_id: "lost-response", message: { id: "m1", text: "do you ship to Canada?" } };
   const first = await api(body);
   assert.equal(first.body.replies.length, 1);
@@ -303,21 +303,21 @@ bug("R05", "the HTTP API returns the answer again when the app did not get the f
   assert.deepEqual(again.body.replies, first.body.replies, "the reply is gone for good");
 });
 
-bug("R06", "an emoji cut by the event log does not turn an answer into an error", async () => {
+test("[R06] an emoji cut by the event log does not turn an answer into an error", async () => {
   // redact(question).slice(0, 500) leaves half an emoji, and jsonb rejects it after the answer was already marked as given.
   const r = await api({ conversation_id: "emoji", message: { id: "e1", text: `${"do you ship to Canada? ".padEnd(499, ".")}😀` } });
   assert.equal(r.status, 200);
   assert.equal(r.body.replies.length, 1);
 });
 
-bug("R06", "an emoji cut by the event log does not repeat the answer in Chatwoot", async () => {
+test("[R06] an emoji cut by the event log does not repeat the answer in Chatwoot", async () => {
   // The event is part of the statement that saves the answer: when it fails, the turn retries after the customer got the answer.
   await handleEvent(tenant, incoming(80, `${"do you ship to Canada? ".padEnd(499, ".")}😀`));
   await drain(3);
   assert.equal(world.replies(80).length, 1, `the customer got ${world.replies(80).length} messages`);
 });
 
-bug("R07", "the turn exists until the handoff after the last attempt is done", async () => {
+test("[R07] the turn exists until the handoff after the last attempt is done", async () => {
   const g = gate();
   world.state.rule = async (c) => {
     if (c.conv !== 26) return;
@@ -334,7 +334,7 @@ bug("R07", "the turn exists until the handoff after the last attempt is done", a
   assert.equal(rows.length, 1, "a crash at this point leaves no turn, no answer and no person");
 });
 
-bug("R08", "the bot's own handoff does not cancel its retry", async () => {
+test("[R08] the bot's own handoff does not cancel its retry", async () => {
   let failed = false;
   world.state.rule = async (c) => {
     if (c.conv !== 27) return;
@@ -351,17 +351,17 @@ bug("R08", "the bot's own handoff does not cancel its retry", async () => {
   assert.equal(world.notes(27).length, 1, "and the agents never get the note with the reason");
 });
 
-bug("R09", "a burst longer than the history window is answered completely", async () => {
+test("[R09] a burst longer than the history window is answered completely", async () => {
   for (let i = 0; i < 40; i++) await receive(tenant, incoming(28, `do you ship to Canada? ${i}`));
   await drain(3);
   assert.equal(await unanswered(28), 0);
 });
 
-bug("R10", "a NUL character does not make a message impossible to store", async () => {
+test("[R10] a NUL character does not make a message impossible to store", async () => {
   assert.equal((await post(incoming(29, "do you ship\u0000 to Canada?"))).status, 200);
 });
 
-bug("R11", "one transient download error does not discard a voice note", async () => {
+test("[R11] one transient download error does not discard a voice note", async () => {
   let n = 0;
   world.state.rule = (c) => (c.action === "blip.ogg" && n++ === 0 ? { status: 503 } : undefined);
   await handleEvent(tenant, incoming(30, "", { attachments: [{ file_type: "audio", data_url: `${world.base}/media/blip.ogg` }] }));
@@ -372,7 +372,7 @@ bug("R11", "one transient download error does not discard a voice note", async (
 
 // ------------------------------------------------------------------ duplicates
 
-bug("R12", "an answer Chatwoot accepted but whose response was lost is not sent again", async () => {
+test("[R12] an answer Chatwoot accepted but whose response was lost is not sent again", async () => {
   // A proxy timeout: the message is created and delivered, the response is a 502. Chatwoot also reports
   // the new message to the bot's webhook, which is how Replyline can know that it arrived.
   world.state.rule = async (c) => {
@@ -386,7 +386,7 @@ bug("R12", "an answer Chatwoot accepted but whose response was lost is not sent 
   assert.equal(answers.length, 1, `the customer got the same answer ${answers.length} times`);
 });
 
-bug("R13", "a retry continues after the messages that were already delivered", async () => {
+test("[R13] a retry continues after the messages that were already delivered", async () => {
   let failed = false;
   world.state.rule = (c) => {
     if (isReply(41)(c) && c.body.content === "part two" && !failed) {
@@ -399,7 +399,7 @@ bug("R13", "a retry continues after the messages that were already delivered", a
   assert.equal(world.replies(41).filter((r) => r === "part one").length, 1);
 });
 
-bug("R14", "a retry does not repeat a tool call that changes the business's data", async () => {
+test("[R14] a retry does not repeat a tool call that changes the business's data", async () => {
   let failed = false;
   world.state.rule = (c) => {
     if (isReply(42)(c) && !failed) {
@@ -415,7 +415,7 @@ bug("R14", "a retry does not repeat a tool call that changes the business's data
 
 // ------------------------------------------------------------------ after a person took over
 
-bug("R15", "an agent who answers with a photo or a voice note also takes over", async () => {
+test("[R15] an agent who answers with a photo or a voice note also takes over", async () => {
   const g = holdOrder(50);
   const turn = handleEvent(tenant, incoming(50, ORDER(50)));
   await world.seen((c) => c.url === "/biz/orders/50");
@@ -425,7 +425,7 @@ bug("R15", "an agent who answers with a photo or a voice note also takes over", 
   assert.deepEqual(world.replies(50), []);
 });
 
-bug("R16", "a late webhook of a message the agent already answered does not wake the bot", async () => {
+test("[R16] a late webhook of a message the agent already answered does not wake the bot", async () => {
   const question = incoming(51, "do you ship to Canada?");
   // Chatwoot retries or reorders webhooks: the agent's reply (a higher message id) arrives first.
   await handleEvent(tenant, human(51, "Yes, we do"));
@@ -433,14 +433,14 @@ bug("R16", "a late webhook of a message the agent already answered does not wake
   assert.deepEqual(world.replies(51), []);
 });
 
-bug("R17", "a takeover holds even when Chatwoot could not move the conversation to Open", async () => {
+test("[R17] a takeover holds even when Chatwoot could not move the conversation to Open", async () => {
   world.state.rule = (c) => (c.conv === 52 && c.action === "toggle_status" ? { status: 500 } : undefined);
   await handleEvent(tenant, human(52, "Hi, Maria here"));
   await handleEvent(tenant, incoming(52, "do you ship to Canada?"));
   assert.deepEqual(world.replies(52), [], "the bot talks over the agent");
 });
 
-bug("R18", "in the HTTP API, an agent taking over while the model thinks stops the bot", async () => {
+test("[R18] in the HTTP API, an agent taking over while the model thinks stops the bot", async () => {
   const g = holdOrder(53);
   const turn = api({ conversation_id: "takeover", message: { id: "t1", text: ORDER(53) } });
   await world.seen((c) => c.url === "/biz/orders/53");
@@ -451,7 +451,7 @@ bug("R18", "in the HTTP API, an agent taking over while the model thinks stops t
   assert.equal(body.status, "human");
 });
 
-bug("R19", "an agent who steps in between two messages of a flow stops the second one", async () => {
+test("[R19] an agent who steps in between two messages of a flow stops the second one", async () => {
   const g = gate();
   world.state.rule = async (c) => {
     if (isReply(54)(c) && c.body.content === "part one") await g.open;
@@ -466,7 +466,7 @@ bug("R19", "an agent who steps in between two messages of a flow stops the secon
 
 // ------------------------------------------------------------------ stuck or slow
 
-bug("R20", "a failed turn with a newer message waits for the backoff, not for the whole lease", async () => {
+test("[R20] a failed turn with a newer message waits for the backoff, not for the whole lease", async () => {
   const g = gate();
   world.state.rule = async (c) => {
     if (c.url === "/biz/orders/60") await g.open;
@@ -482,7 +482,7 @@ bug("R20", "a failed turn with a newer message waits for the backoff, not for th
   assert.ok(wait < 31, `nobody can answer for another ${Math.round(wait)} s`);
 });
 
-bug("R21", "one busy conversation in the HTTP API does not stop the other ones", async () => {
+test("[R21] one busy conversation in the HTTP API does not stop the other ones", async () => {
   const g = holdOrder(61);
   const flood = Array.from({ length: 25 }, (_, i) => api({ conversation_id: "flood", message: { id: `f${i}`, text: ORDER(61) } }));
   await world.seen((c) => c.url === "/biz/orders/61");
@@ -494,7 +494,7 @@ bug("R21", "one busy conversation in the HTTP API does not stop the other ones",
   assert.notEqual(result, "late", "every lock connection is waiting for the same conversation");
 });
 
-bug("R22", "a turn that cannot even start leaves an error and ends with a person, instead of spinning forever", async () => {
+test("[R22] a turn that cannot even start leaves an error and ends with a person, instead of spinning forever", async () => {
   const bare = await createTenant({ slug: "no-token", name: "Webhook pasted, token not set yet" });
   assert.equal((await post(incoming(62, "hi"), bare)).status, 200);
   await new Promise((ok) => setTimeout(ok, 100));
@@ -503,7 +503,7 @@ bug("R22", "a turn that cannot even start leaves an error and ends with a person
   assert.ok(!row || row.last_error, `attempt ${row?.attempts} and still no error event, no retry limit and no person`);
 });
 
-bug("R23", "a turn that keeps killing the process ends with a person", async () => {
+test("[R23] a turn that keeps killing the process ends with a person", async () => {
   await receive(tenant, incoming(63, "do you ship to Canada?"));
   // Every claim died before failTurn could run (out of memory, a blocked event loop, kill -9).
   await query("UPDATE turn_jobs SET attempts = 50, locked_until = now() - interval '1 minute', run_at = now() - interval '1 hour' WHERE conversation_id=63");
@@ -537,7 +537,7 @@ test("[R25] a stalled embedding request times out and the turn uses full text", 
   assert.match(JSON.stringify(world.calls.find((c) => c.action === "responses")?.body.input), /8 business days/);
 });
 
-bug("R26", "a customer who keeps writing still gets an answer", async () => {
+test("[R26] a customer who keeps writing still gets an answer", async () => {
   await receive(tenant, incoming(66, "hi"));
   await query("UPDATE turn_jobs SET created_at = now() - interval '2 minutes' WHERE conversation_id=66");
   await receive({ ...tenant, settings: { ...tenant.settings, burst_seconds: 4 } }, incoming(66, "are you there?"));
@@ -545,7 +545,7 @@ bug("R26", "a customer who keeps writing still gets an answer", async () => {
   assert.ok(rows[0].wait < 1, "two minutes after the first message, every new one still postpones the answer");
 });
 
-bug("R27", "a turn that is still running is not claimed again when its lease ends", async () => {
+test("[R27] a turn that is still running is not claimed again when its lease ends", async () => {
   config.turnLeaseSeconds = 1;
   const g = holdOrder(67);
   const turn = handleEvent(tenant, incoming(67, ORDER(67)));
@@ -559,7 +559,7 @@ bug("R27", "a turn that is still running is not claimed again when its lease end
 
 // ------------------------------------------------------------------ answered wrongly
 
-bug("R28", "in a flow, an answer followed by \"thanks\" is still the answer", async () => {
+test("[R28] in a flow, an answer followed by \"thanks\" is still the answer", async () => {
   await handleEvent(tenant, incoming(70, "track"));
   await receive(tenant, incoming(70, "4521"));
   await receive(tenant, incoming(70, "please"));
@@ -567,7 +567,7 @@ bug("R28", "in a flow, an answer followed by \"thanks\" is still the answer", as
   assert.equal(world.replies(70).at(-1), "Order 4521: in transit");
 });
 
-bug("R29", "messages of a burst are read in the order the customer wrote them", async () => {
+test("[R29] messages of a burst are read in the order the customer wrote them", async () => {
   const a = incoming(71, "do you ship to Canada");
   const b = incoming(71, "no, I mean Mexico");
   await receive(tenant, b);
@@ -576,7 +576,7 @@ bug("R29", "messages of a burst are read in the order the customer wrote them", 
   assert.equal((await events(71, "answered"))[0].question, "do you ship to Canada\nno, I mean Mexico");
 });
 
-bug("R30", "a menu tapped in the web widget keeps the customer's contact data", async () => {
+test("[R30] a menu tapped in the web widget keeps the customer's contact data", async () => {
   // message_updated carries the bot's own message: its sender is the bot, the customer is in conversation.meta.
   const intake = await receive(tenant, {
     event: "message_updated", id: newId(), message_type: "outgoing", content: "Main menu", sender: { id: 1, name: "Replyline", type: "agent_bot" },
@@ -587,7 +587,7 @@ bug("R30", "a menu tapped in the web widget keeps the customer's contact data", 
   assert.deepEqual(intake.kind === "turn" && [intake.context.contact?.name, intake.context.contact?.phone], ["Ana", "+573001112233"]);
 });
 
-bug("R31", "a conversation active in agent mode does not fall back to the menu after a day", async () => {
+test("[R31] a conversation active in agent mode does not fall back to the menu after a day", async () => {
   await settings({ entry_flow: "mainmenu" });
   await handleEvent(tenant, incoming(73, "hi"));
   await handleEvent(tenant, incoming(73, "1"));
@@ -613,7 +613,7 @@ test("[R32] labels added in Chatwoot after the webhook survive the handoff", asy
   assert.deepEqual([...sent.body.labels].sort(), ["bot-handoff", "vip"]);
 });
 
-bug("R33", "an old message that a resolved conversation left unanswered is not answered days later", async () => {
+test("[R33] an old message that a resolved conversation left unanswered is not answered days later", async () => {
   await receive(tenant, incoming(75, "my payment failed"));
   await handleEvent(tenant, statusChanged(75, "open"));
   await handleEvent(tenant, statusChanged(75, "resolved"));
@@ -621,7 +621,7 @@ bug("R33", "an old message that a resolved conversation left unanswered is not a
   assert.equal((await events(75, "answered"))[0]?.messages, 1);
 });
 
-bug("R34", "a flow whose tool was deleted follows on_error", async () => {
+test("[R34] a flow whose tool was deleted follows on_error", async () => {
   await handleEvent(tenant, incoming(76, "track"));
   await deleteTool(tenant.id, "lookup_order");
   try {
@@ -645,7 +645,7 @@ test("[R35] a huge message is cut before it reaches the embeddings model", async
   assert.equal(lastUserText({ input: input.slice(0, -1) }), "prior ".repeat(1_000).slice(-4_000));
 });
 
-bug("R36", "a conversation resolved twice at once is learned once", async () => {
+test("[R36] a conversation resolved twice at once is learned once", async () => {
   await handleEvent(tenant, incoming(78, "do you ship to Canada?", {}, { status: "open" }));
   await handleEvent(tenant, human(78, "Yes, in 8 days"));
   await Promise.all([handleEvent(tenant, statusChanged(78, "resolved")), handleEvent(tenant, statusChanged(78, "resolved"))]);
@@ -735,4 +735,14 @@ test("[R42] vector search fills all 40 slots even when another tenant owns the n
   const hits = await search(large.id, "vectoronly", 40);
   assert.equal(hits.length, 40);
   assert.ok(hits.every((h) => h.document_id === doc.id));
+});
+
+test("[R44] /ready reports the queue, for monitoring", async () => {
+  await receive(tenant, incoming(90, "do you ship to Canada?"));
+  const res = await app.request("/ready");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(body.ok, true);
+  assert.ok(body.queue.pending >= 1);
+  assert.equal(typeof body.queue.oldest_seconds, "number");
 });
