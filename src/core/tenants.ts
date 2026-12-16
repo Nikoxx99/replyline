@@ -1,24 +1,17 @@
-// Tenants (businesses). Secrets are encrypted at rest and decrypted when a row is read.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// Tenants (businesses). Secrets are encrypted at rest and decrypted on read.
+import { createHash, randomBytes } from "node:crypto";
 import { query } from "./db.js";
 import { config } from "./config.js";
-import { decryptOptional, decryptSecret, encryptSecret, hasKey, sealed } from "./secrets.js";
+import { decryptOptional, decryptSecret, encryptSecret, hasKey, safeEqual, sealed } from "./secrets.js";
 
 export type Tenant = {
-  id: string;
-  slug: string;
-  name: string;
-  chatwoot_url: string | null;
-  chatwoot_account_id: number | null;
-  chatwoot_bot_token: string | null;
+  id: string; slug: string; name: string;
+  chatwoot_url: string | null; chatwoot_account_id: number | null; chatwoot_bot_token: string | null;
   webhook_secret: string;
   /** Chatwoot's signing secret for the bot webhook; when set, every webhook must carry a valid signature. */
   chatwoot_hmac_secret: string | null;
-  system_prompt: string | null;
-  settings: Record<string, unknown>;
-  panel_token_hash: string | null;
-  api_key_hash: string | null;
-  search_language: string;
+  system_prompt: string | null; settings: Record<string, unknown>;
+  panel_token_hash: string | null; api_key_hash: string | null; search_language: string;
 };
 
 export const FIELD_BOT_TOKEN = "tenants.chatwoot_bot_token";
@@ -33,8 +26,6 @@ const fromRow = (row: Tenant): Tenant => hasKey()
     chatwoot_hmac_secret: decryptOptional(row.chatwoot_hmac_secret ?? null, FIELD_HMAC_SECRET),
   }
   : sealed({ ...row }, { chatwoot_bot_token: FIELD_BOT_TOKEN, webhook_secret: FIELD_WEBHOOK_SECRET, chatwoot_hmac_secret: FIELD_HMAC_SECRET });
-
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export class TenantNotFoundError extends Error {}
 
@@ -69,7 +60,7 @@ export async function checkSearchLanguage(language: string): Promise<string> {
 export async function createTenant(input: {
   slug: string; name: string; chatwootUrl?: string; accountId?: number; botToken?: string; systemPrompt?: string; searchLanguage?: string;
 }): Promise<Tenant> {
-  if (!SLUG_RE.test(input.slug)) throw new Error("The slug uses lowercase letters, numbers and dashes, e.g. my-shop.");
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(input.slug)) throw new Error("The slug uses lowercase letters, numbers and dashes, e.g. my-shop.");
   const language = await checkSearchLanguage(input.searchLanguage ?? "simple");
   const webhookSecret = randomBytes(18).toString("hex");
   const { rows } = await query<Tenant>(
@@ -83,18 +74,17 @@ export async function createTenant(input: {
   return { ...rows[0], chatwoot_bot_token: input.botToken ?? null, webhook_secret: webhookSecret };
 }
 
+const EDITABLE = new Set(["name", "chatwoot_url", "chatwoot_account_id", "chatwoot_bot_token", "system_prompt", "chatwoot_hmac_secret"]);
+
 export async function updateTenant(slug: string, patch: Partial<{
-  name: string; chatwoot_url: string; chatwoot_account_id: number; chatwoot_bot_token: string; system_prompt: string;
-  chatwoot_hmac_secret: string | null;
+  name: string; chatwoot_url: string; chatwoot_account_id: number; chatwoot_bot_token: string; system_prompt: string; chatwoot_hmac_secret: string | null;
 }>): Promise<Tenant> {
-  const values: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+  const values: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== undefined && EDITABLE.has(k)));
   if (typeof values.chatwoot_bot_token === "string") values.chatwoot_bot_token = encryptSecret(values.chatwoot_bot_token, FIELD_BOT_TOKEN);
   if (typeof values.chatwoot_hmac_secret === "string") values.chatwoot_hmac_secret = encryptSecret(values.chatwoot_hmac_secret, FIELD_HMAC_SECRET);
-  const allowed = ["name", "chatwoot_url", "chatwoot_account_id", "chatwoot_bot_token", "system_prompt", "chatwoot_hmac_secret"];
-  const keys = Object.keys(values).filter((k) => allowed.includes(k));
-  if (keys.length === 0) return getTenant(slug);
-  const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(", ");
-  const { rows } = await query<Tenant>(`UPDATE tenants SET ${sets} WHERE slug = $1 RETURNING *`, [slug, ...keys.map((k) => values[k])]);
+  const keys = Object.keys(values);
+  if (!keys.length) return getTenant(slug);
+  const { rows } = await query<Tenant>(`UPDATE tenants SET ${keys.map((k, i) => `${k}=$${i + 2}`).join(", ")} WHERE slug=$1 RETURNING *`, [slug, ...keys.map((k) => values[k])]);
   if (!rows[0]) throw new Error(`Tenant "${slug}" does not exist.`);
   return fromRow(rows[0]);
 }
@@ -108,50 +98,28 @@ export async function setSearchLanguage(slug: string, language: string): Promise
   return getTenant(slug);
 }
 
-export async function listTenants(): Promise<Tenant[]> {
-  return (await query<Tenant>("SELECT * FROM tenants ORDER BY created_at")).rows.map(fromRow);
-}
+export const listTenants = async (): Promise<Tenant[]> => (await query<Tenant>("SELECT * FROM tenants ORDER BY created_at")).rows.map(fromRow);
 
 /** Changes loose tenant settings (e.g. burst_seconds, handoff_message). null removes a setting. */
 export async function updateSettings(slug: string, patch: Record<string, unknown>): Promise<Tenant> {
   const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null));
   const drop = Object.entries(patch).filter(([, v]) => v === null).map(([k]) => k);
-  const { rows } = await query<Tenant>(
-    "UPDATE tenants SET settings = (settings || $2::jsonb) - $3::text[] WHERE slug=$1 RETURNING *",
-    [slug, JSON.stringify(set), drop],
-  );
+  const { rows } = await query<Tenant>("UPDATE tenants SET settings = (settings || $2::jsonb) - $3::text[] WHERE slug=$1 RETURNING *", [slug, JSON.stringify(set), drop]);
   if (!rows[0]) throw new Error(`Tenant "${slug}" does not exist.`);
   return fromRow(rows[0]);
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-
-/** Creates a new web panel token (the previous one stops working) and returns it in clear, once. */
-export async function rotatePanelToken(slug: string): Promise<string> {
-  const token = randomBytes(24).toString("base64url");
-  const { rowCount } = await query("UPDATE tenants SET panel_token_hash=$2 WHERE slug=$1", [slug, sha256(token)]);
-  if (!rowCount) throw new Error(`Tenant "${slug}" does not exist.`);
+const checkHash = (expected: string | null, token: string | undefined) => Boolean(token && expected && safeEqual(sha256(token), expected));
+async function rotateHash(slug: string, col: "panel_token_hash" | "api_key_hash", prefix = ""): Promise<string> {
+  const token = `${prefix}${randomBytes(24).toString("base64url")}`;
+  if (!(await query(`UPDATE tenants SET ${col}=$2 WHERE slug=$1`, [slug, sha256(token)])).rowCount) throw new Error(`Tenant "${slug}" does not exist.`);
   return token;
 }
 
-export function checkPanelToken(tenant: Tenant, token: string | undefined): boolean {
-  if (!token || !tenant.panel_token_hash) return false;
-  const a = Buffer.from(sha256(token));
-  const b = Buffer.from(tenant.panel_token_hash);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
+/** Creates a new web panel token (the previous one stops working) and returns it in clear, once. */
+export const rotatePanelToken = (slug: string) => rotateHash(slug, "panel_token_hash");
+export const checkPanelToken = (tenant: Tenant, token?: string) => checkHash(tenant.panel_token_hash, token);
 /** Creates a new API key for the HTTP channel (the previous one stops working) and returns it in clear, once. */
-export async function rotateApiKey(slug: string): Promise<string> {
-  const key = `rlk_${randomBytes(24).toString("base64url")}`;
-  const { rowCount } = await query("UPDATE tenants SET api_key_hash=$2 WHERE slug=$1", [slug, sha256(key)]);
-  if (!rowCount) throw new Error(`Tenant "${slug}" does not exist.`);
-  return key;
-}
-
-export function checkApiKey(tenant: Tenant, key: string | undefined): boolean {
-  if (!key || !tenant.api_key_hash) return false;
-  const a = Buffer.from(sha256(key));
-  const b = Buffer.from(tenant.api_key_hash);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+export const rotateApiKey = (slug: string) => rotateHash(slug, "api_key_hash", "rlk_");
+export const checkApiKey = (tenant: Tenant, key?: string) => checkHash(tenant.api_key_hash, key);

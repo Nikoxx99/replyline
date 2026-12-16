@@ -2,19 +2,17 @@
 // Order: a flow keyword, an active flow, the tenant's entry flow, and otherwise the AI agent.
 // Everything goes out through a Channel, so Chatwoot is one implementation and tests or the CLI are others.
 import { answer, classifyOption, DEFAULT_HANDOFF_MESSAGE } from "./agent.js";
-import { saveMessage, logEvent, markHandled, withConversationTurn, pendingMedia, setMessageText } from "./conversations.js";
+import { commitTurn, logEvent, markHandled, pendingMedia, redact, setMessageText, withConversationTurn } from "./conversations.js";
 import { messageText } from "./media.js";
-import { redact } from "./learning.js";
-import { getTool, runTool } from "./tools.js";
-import { query } from "./db.js";
+import { getTool, runTool, toolFromRow } from "./tools.js";
 import { config } from "./config.js";
 import {
-  channelHasButtons, describeVars, getSession, isKeyword, listFlows, saveSession, stepFlow,
-  type Flow, type FlowContext, type FlowEffect, type FlowOutput, type Session,
+  channelHasButtons, describeVars, isKeyword, saveSession, stepFlow,
+  type Flow, type FlowContext, type FlowEffect, type Session,
 } from "./flows.js";
 import type { Tenant } from "./tenants.js";
 import { BudgetExceededError, withTenant } from "./budget.js";
-import type { TurnContext } from "./jobs.js";
+import type { TurnContext, TurnJob } from "./jobs.js";
 import type { SelectItem, Priority } from "../channels/chatwoot.js";
 
 export interface Channel {
@@ -36,6 +34,12 @@ export type TurnResult =
 
 /** Tenant-wide routing for every handoff (agent or flow): team, labels and priority in Chatwoot. */
 export type HandoffRouting = { team_id?: number; labels?: string[]; priority?: Priority };
+export type TurnOptions = {
+  /** Checked right before anything is sent: false when a person took the conversation meanwhile. */
+  stillOurs?: () => Promise<boolean>;
+  /** When set, `commitTurn` deletes/unlocks the turn_jobs row in the same CTE round trip. */
+  finishJob?: TurnJob;
+};
 
 export const handoffRouting = (tenant: Tenant): HandoffRouting => {
   const s = tenant.settings ?? {};
@@ -48,11 +52,7 @@ export const handoffRouting = (tenant: Tenant): HandoffRouting => {
 
 /** Bot turns allowed per conversation in 10 minutes before Replyline suspects a loop (another bot, an auto-reply). */
 export const maxBotTurns = (tenant: Tenant) => Number(tenant.settings?.max_bot_turns ?? 15);
-
-const flowContext = (conversationId: number, ctx: TurnContext): FlowContext => ({
-  conversation: { id: conversationId, channel: ctx.channel, inbox_id: ctx.inbox_id },
-  contact: ctx.contact ?? {},
-});
+const tenantHandoffText = (tenant: Tenant) => tenant.settings?.handoff_message as string | undefined;
 
 /**
  * Applies Chatwoot changes on top of the labels and attributes the webhook carried.
@@ -76,10 +76,6 @@ async function applyEffects(tenant: Tenant, channel: Channel, conversationId: nu
   }
 }
 
-async function send(channel: Channel, conversationId: number, outputs: FlowOutput[]) {
-  for (const o of outputs) await channel.sendMessage(conversationId, o.text, o.items);
-}
-
 /**
  * Hands the conversation to a person. The status goes first: if it fails nothing was promised yet and
  * the turn retries. Then the customer's message; the note and the routing are best effort.
@@ -100,38 +96,19 @@ async function handOff(tenant: Tenant, channel: Channel, conversationId: number,
     logEvent(tenant.id, conversationId, "error", { action: "note", message: String(e?.message ?? e).slice(0, 500) }));
 }
 
-const tenantHandoffText = (tenant: Tenant) => tenant.settings?.handoff_message as string | undefined;
-
 /** Picks the flow that owns this turn, if any. */
-async function routeFlow(tenant: Tenant, conversationId: number, lastMessage: string) {
-  const flows = (await listFlows(tenant.id, true)).map((f) => f.definition as Flow);
+function pickFlow(tenant: Tenant, flows: Flow[], session: Session | null, lastMessage: string) {
   if (!flows.length) return { flow: undefined, session: null as Session | null };
-  let session = await getSession(tenant.id, conversationId);
   if (session?.updated_at && Date.now() - new Date(session.updated_at).getTime() > config.flowTimeoutMinutes * 60_000) session = null;
   const byKeyword = flows.find((f) => isKeyword(f, lastMessage));
   if (byKeyword) return { flow: byKeyword, session: null };
   if (session) {
     const flow = flows.find((f) => f.id === session!.flow_id);
     if (flow) return { flow, session };
-    session = null;
   }
   const entry = tenant.settings?.entry_flow as string | undefined;
   return { flow: entry ? flows.find((f) => f.id === entry) : undefined, session: null };
 }
-
-async function recentBotTurns(tenantId: string, conversationId: number): Promise<number> {
-  const { rows } = await query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM agent_events
-     WHERE tenant_id=$1 AND conversation_id=$2 AND kind='answered' AND created_at > now() - interval '10 minutes'`,
-    [tenantId, conversationId],
-  );
-  return rows[0].n;
-}
-
-export type TurnOptions = {
-  /** Checked right before anything is sent: false when a person took the conversation meanwhile. */
-  stillOurs?: () => Promise<boolean>;
-};
 
 /**
  * Runs one turn. Inside the conversation lock it gathers the unanswered messages (the burst), lets the
@@ -142,79 +119,96 @@ export async function processTurn(
   tenant: Tenant, conversationId: number, ctx: TurnContext, channel: Channel, opts: TurnOptions = {},
 ): Promise<TurnResult> {
   ctx = { ...ctx };
-  return withTenant(tenant, () => withConversationTurn(tenant.id, conversationId, async ({ burst, history }) => {
+  return withTenant(tenant, () => withConversationTurn(tenant.id, conversationId, async ({ burst, history, botTurns, flows, session: rawSession, rawTools }) => {
     if (burst.length === 0) return { action: "grouped" } as const;
+    if (burst.some((b) => b.hasMedia)) {
+      const resolved = await resolveMedia(tenant.id, conversationId);
+      for (const b of burst) if (resolved.has(b.id)) b.content = resolved.get(b.id)!;
+    }
+    const burstIds = burst.map((b) => b.id);
     const question = burst.map((b) => b.content).join("\n");
     const lastMessage = burst.at(-1)!.content;
     const sent: string[] = [];
-    const finish = async () => {
-      if (sent.length) await saveMessage(tenant.id, { conversationId, role: "bot", content: sent.join("\n\n") });
-      await markHandled(tenant.id, conversationId, burst.map((b) => b.id));
-    };
     const base = { question: redact(question).slice(0, 500), messages: burst.length };
-    const cancelled = async (why: string) => {
-      await markHandled(tenant.id, conversationId, burst.map((b) => b.id));
-      return { action: "cancelled", why } as const;
+
+    const checkCancelled = async (): Promise<TurnResult | null> => {
+      if (!opts.stillOurs || (await opts.stillOurs())) return null;
+      await commitTurn(tenant.id, conversationId, { burstIds, finishJob: opts.finishJob });
+      return { action: "cancelled", why: "a person took the conversation" };
+    };
+
+    const completeHandoff = async (h: {
+      text: string; note: string; category: string; reason: string; routing?: HandoffRouting;
+      detail: object; clearSession: boolean; flowId?: string;
+    }): Promise<TurnResult> => {
+      await handOff(tenant, channel, conversationId, ctx, { text: h.text, note: h.note, routing: h.routing });
+      sent.push(h.text);
+      await commitTurn(tenant.id, conversationId, {
+        botReply: sent.join("\n\n"), burstIds, session: h.clearSession ? null : undefined,
+        event: { kind: "handoff", detail: { ...h.detail, reason: h.reason, category: h.category } }, finishJob: opts.finishJob,
+      });
+      return { action: "handoff", reason: h.reason, category: h.category, messages: burst.length, ...(h.flowId ? { flow: h.flowId } : {}) };
     };
 
     // A conversation that keeps bouncing between bots goes to a person instead of burning tokens.
-    if ((await recentBotTurns(tenant.id, conversationId)) >= maxBotTurns(tenant)) {
-      if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
+    if (botTurns >= maxBotTurns(tenant)) {
+      const cancelled = await checkCancelled();
+      if (cancelled) return cancelled;
       const reason = `more than ${maxBotTurns(tenant)} bot replies in 10 minutes (an automated sender?)`;
-      await handOff(tenant, channel, conversationId, ctx, {
+      return completeHandoff({
         text: tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE, note: `Replyline stepped aside: ${reason}.`,
+        category: "other", reason, detail: base, clearSession: true,
       });
-      await saveSession(tenant.id, conversationId, null);
-      await finish();
-      await logEvent(tenant.id, conversationId, "handoff", { ...base, category: "other", reason });
-      return { action: "handoff", reason, category: "other", messages: burst.length } as const;
     }
 
     void channel.typing?.(conversationId, true);
 
     // ---- flows ----
-    const { flow, session } = await routeFlow(tenant, conversationId, lastMessage);
+    const { flow, session } = pickFlow(tenant, flows, rawSession, lastMessage);
     let agentQuestion = question;
     let agentInstructions: string | undefined;
+
     if (flow && (!session || session.mode === "flow")) {
-      const step = await stepFlow(flow, session, lastMessage, flowContext(conversationId, ctx), {
+      const fctx: FlowContext = { conversation: { id: conversationId, channel: ctx.channel, inbox_id: ctx.inbox_id }, contact: ctx.contact ?? {} };
+      const step = await stepFlow(flow, session, lastMessage, fctx, {
         buttons: ctx.buttons ?? channelHasButtons(ctx.channel),
-        runTool: async (name, args) => runTool(await getTool(tenant.id, name), args, toolContext(conversationId, ctx)),
+        runTool: async (name, args) => {
+          const hit = rawTools.find((t) => t.name === name);
+          return runTool(hit ? toolFromRow(hit) : await getTool(tenant.id, name), args, toolContext(conversationId, ctx));
+        },
         // Out of budget, a free-text reply is treated as no match: the menu asks again.
-        classify: (reply, options) => classifyOption(reply, options).catch((e) => {
-          if (e instanceof BudgetExceededError) return null;
-          throw e;
-        }),
+        classify: (reply, options) => classifyOption(reply, options).catch((e) => { if (e instanceof BudgetExceededError) return null; throw e; }),
       });
-      if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
+      const cancelled = await checkCancelled();
+      if (cancelled) return cancelled;
       const detail = { ...base, flow: flow.id, nodes: step.trace };
 
-      if (step.next.kind === "handoff") {
-        const text = step.next.text ?? tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE;
-        const node = flow.nodes[step.trace.at(-1)!];
-        const routing = node?.type === "handoff" ? { team_id: node.team_id, labels: node.labels, priority: node.priority } : undefined;
-        await send(channel, conversationId, step.outputs);
-        sent.push(...step.outputs.map((o) => o.text));
-        await applyEffects(tenant, channel, conversationId, ctx, step.effects);
-        await handOff(tenant, channel, conversationId, ctx, { text, note: `Replyline: ${step.next.note}`, routing });
-        sent.push(text);
-        await saveSession(tenant.id, conversationId, null);
-        await finish();
-        await logEvent(tenant.id, conversationId, "handoff", { ...detail, reason: step.next.reason, category: step.next.category });
-        return { action: "handoff", reason: step.next.reason, category: step.next.category, messages: burst.length, flow: flow.id } as const;
+      for (const o of step.outputs) {
+        await channel.sendMessage(conversationId, o.text, o.items);
+        sent.push(o.text);
       }
-
-      await send(channel, conversationId, step.outputs);
-      sent.push(...step.outputs.map((o) => o.text));
       await applyEffects(tenant, channel, conversationId, ctx, step.effects);
-      await saveSession(tenant.id, conversationId, step.session);
+
+      if (step.next.kind === "handoff") {
+        const node = flow.nodes[step.trace.at(-1)!];
+        return completeHandoff({
+          text: step.next.text ?? tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE,
+          note: `Replyline: ${step.next.note}`,
+          category: step.next.category, reason: step.next.reason,
+          routing: node?.type === "handoff" ? { team_id: node.team_id, labels: node.labels, priority: node.priority } : undefined,
+          detail, clearSession: true, flowId: flow.id,
+        });
+      }
       if (step.next.kind !== "agent" || !step.next.question) {
         // The flow answered (or an agent node took over and waits for the customer's question).
-        await finish();
-        await logEvent(tenant.id, conversationId, "answered", detail);
-        return { action: "answered", messages: burst.length, flow: flow.id } as const;
+        await commitTurn(tenant.id, conversationId, {
+          botReply: sent.join("\n\n"), burstIds, session: step.session,
+          event: { kind: "answered", detail }, finishJob: opts.finishJob,
+        });
+        return { action: "answered", messages: burst.length, flow: flow.id };
       }
       // A free-text question beside a menu: the AI agent answers it and the menu stays.
+      await saveSession(tenant.id, conversationId, step.session);
       agentQuestion = step.next.question;
       agentInstructions = step.session?.vars?._instructions as string | undefined;
     } else if (session?.mode === "agent") {
@@ -224,23 +218,23 @@ export async function processTurn(
     // ---- AI agent ----
     let reply: Awaited<ReturnType<typeof answer>>;
     try {
-      reply = await answer(tenant, history, agentQuestion, { instructions: agentInstructions, tool: toolContext(conversationId, ctx) });
+      reply = await answer(tenant, history, agentQuestion, {
+        instructions: agentInstructions, tool: toolContext(conversationId, ctx), tools: rawTools.map(toolFromRow),
+      });
     } catch (e) {
       if (!(e instanceof BudgetExceededError)) throw e;
       // The month's AI budget is used up: people answer, menus keep working, nothing else is spent.
-      if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
+      const cancelled = await checkCancelled();
+      if (cancelled) return cancelled;
       const reason = `monthly AI budget used up (${e.reason})`;
-      await handOff(tenant, channel, conversationId, ctx, {
+      return completeHandoff({
         text: tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE,
         note: `Replyline: the AI agent is paused because the ${reason}. Menu flows keep answering. Raise it with: replyline budget ${tenant.slug} --monthly-usd <amount>`,
+        category: "budget", reason, detail: base, clearSession: Boolean(session),
       });
-      sent.push(tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE);
-      if (session) await saveSession(tenant.id, conversationId, null);
-      await finish();
-      await logEvent(tenant.id, conversationId, "handoff", { ...base, category: "budget", reason });
-      return { action: "handoff", reason, category: "budget", messages: burst.length } as const;
     }
-    if (opts.stillOurs && !(await opts.stillOurs())) return cancelled("a person took the conversation");
+    const cancelled = await checkCancelled();
+    if (cancelled) return cancelled;
     const agentBase = {
       ...base, ...(flow ? { flow: flow.id } : {}),
       sources: reply.sources.map((s) => s.document_id), tools: reply.tools.map((t) => t.name),
@@ -248,29 +242,31 @@ export async function processTurn(
     if (reply.kind === "handoff") {
       const captured = session?.vars ? describeVars(session.vars) : "";
       const note = `Replyline handed this conversation to a human (${reply.category}). Reason: ${reply.reason}${captured ? `\n${captured}` : ""}`;
-      await handOff(tenant, channel, conversationId, ctx, { text: reply.text, note });
-      sent.push(reply.text);
-      if (session) await saveSession(tenant.id, conversationId, null);
-      await finish();
-      await logEvent(tenant.id, conversationId, "handoff", { ...agentBase, reason: reply.reason, category: reply.category });
-      return { action: "handoff", reason: reply.reason, category: reply.category, messages: burst.length } as const;
+      return completeHandoff({
+        text: reply.text, note, category: reply.category, reason: reply.reason,
+        detail: agentBase, clearSession: Boolean(session),
+      });
     }
     await channel.sendMessage(conversationId, reply.text);
     sent.push(reply.text);
-    await finish();
-    await logEvent(tenant.id, conversationId, "answered", agentBase);
-    return { action: "answered", messages: burst.length } as const;
+    await commitTurn(tenant.id, conversationId, {
+      botReply: sent.join("\n\n"), burstIds, event: { kind: "answered", detail: agentBase }, finishJob: opts.finishJob,
+    });
+    return { action: "answered", messages: burst.length };
   }));
 }
 
 /** Turns stored attachments into text (voice notes, images) before the turn reads the burst. */
-export async function resolveMedia(tenantId: string, conversationId: number, tenant?: Tenant): Promise<void> {
+export async function resolveMedia(tenantId: string, conversationId: number, tenant?: Tenant): Promise<Map<number, string>> {
   if (tenant) return withTenant(tenant, () => resolveMedia(tenantId, conversationId));
+  const out = new Map<number, string>();
   for (const m of await pendingMedia(tenantId, conversationId)) {
     const { text, notes } = await messageText({ content: m.content, attachments: m.attachments });
     await setMessageText(tenantId, m.id, text);
+    out.set(m.id, text);
     for (const n of notes) await logEvent(tenantId, conversationId, "media", n);
   }
+  return out;
 }
 
 /** What tools may read from the conversation without the model choosing it (server-bound parameters). */

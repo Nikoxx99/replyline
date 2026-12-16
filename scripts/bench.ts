@@ -63,6 +63,33 @@ function dirStats(dir: string): { bytes: number; files: number } {
   return { bytes, files };
 }
 
+function measureSrcLoc(dir: string) {
+  let files = 0;
+  let totalLines = 0;
+  let codeLines = 0;
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    for (const entry of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name.endsWith(".ts")) {
+        const text = readFileSync(full, "utf8");
+        const lines = text.split(/\r?\n/);
+        files++;
+        totalLines += lines.length;
+        codeLines += lines.filter((l) => {
+          const t = l.trim();
+          return t.length > 0 && !t.startsWith("//") && !t.startsWith("/*") && !t.startsWith("*");
+        }).length;
+        bytes += Buffer.byteLength(text, "utf8");
+      }
+    }
+  }
+  return { files, totalLines, codeLines, bytes, kb: kb(bytes) };
+}
+
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -398,8 +425,9 @@ async function measureHotPath(secretKey: string) {
   } as any;
 
   const { closeDb, migrate, query } = await import("../src/core/db.js");
-  const { createTenant } = await import("../src/core/tenants.js");
+  const { createTenant, rotateApiKey, updateSettings } = await import("../src/core/tenants.js");
   const { addDocument, search, updateDocument } = await import("../src/core/knowledge.js");
+  const { checkFlow, saveFlow } = await import("../src/core/flows.js");
   const { handleEvent } = await import("../src/channels/webhook.js");
 
   // Local mock Chatwoot server.
@@ -598,6 +626,84 @@ async function measureHotPath(secretKey: string) {
     tracking = false;
     const reindexDbQueries = queryCount;
 
+    // 4) HTTP API channel throughput (turns/second through built dist/cli/index.js serve with LLM_PROVIDER=fake)
+    log("Benchmarking HTTP API channel throughput (agent + flow turns/sec)...");
+    const apiKey = await rotateApiKey(mainTenant.slug);
+    const apiPort = await getFreePort();
+    const cliPath = join(ROOT, "dist", "cli", "index.js");
+    const apiChild = spawn(process.execPath, [cliPath, "serve", "--port", String(apiPort)], {
+      cwd: ROOT,
+      env: { ...process.env, REPLYLINE_SECRET_KEY: secretKey, LLM_PROVIDER: "fake", EMBEDDING_PROVIDER: "fake", BURST_SECONDS: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const runApiThroughput = async (label: string, totalTurns: number, concurrency: number, makeText: (i: number) => string) => {
+      const url = `http://127.0.0.1:${apiPort}/v1/tenants/${mainTenant.slug}/messages`;
+      const headers = { "content-type": "application/json", authorization: `Bearer ${apiKey}` };
+      // Warm up 10 turns
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(url, {
+          method: "POST", headers,
+          body: JSON.stringify({ conversation_id: `warm-${label}-${i}`, message: { id: `w-${i}`, text: makeText(i) } }),
+        });
+        if (!res.ok) throw new Error(`API warmup failed (${res.status}): ${await res.text()}`);
+      }
+      const latencies: number[] = [];
+      let next = 0;
+      const tStart = performance.now();
+      await Promise.all(Array.from({ length: concurrency }, async (_, w) => {
+        while (true) {
+          const i = next++;
+          if (i >= totalTurns) break;
+          const t0 = performance.now();
+          const res = await fetch(url, {
+            method: "POST", headers,
+            body: JSON.stringify({
+              conversation_id: `tp-${label}-${w}-${i % 4}`,
+              message: { id: `${label}-${i}`, text: makeText(i) },
+            }),
+          });
+          if (!res.ok) throw new Error(`API throughput (${label}) failed (${res.status}): ${await res.text()}`);
+          await res.json();
+          latencies.push(performance.now() - t0);
+        }
+      }));
+      const totalMs = performance.now() - tStart;
+      return {
+        turns: totalTurns,
+        concurrency,
+        turnsPerSec: round((totalTurns / totalMs) * 1000, 1),
+        p50Ms: round(percentile(latencies, 50), 2),
+        p95Ms: round(percentile(latencies, 95), 2),
+      };
+    };
+
+    let apiAgentThroughput: Awaited<ReturnType<typeof runApiThroughput>>;
+    let apiFlowThroughput: Awaited<ReturnType<typeof runApiThroughput>>;
+    try {
+      await waitForHealth(apiPort, 15_000);
+      apiAgentThroughput = await runApiThroughput("agent", 160, 8, (i) => queries[i % 10]);
+
+      const simpleFlow = checkFlow({
+        id: "bench-menu",
+        start: "m",
+        keywords: ["menu"],
+        nodes: {
+          m: { type: "menu", text: "Hi! Pick one:", options: [{ label: "Hours", next: "h" }, { label: "Done", next: "e" }] },
+          h: { type: "message", text: "Open 9-7.", next: "e" },
+          e: { type: "end", text: "Bye!" },
+        },
+      }).flow!;
+      await saveFlow(mainTenant.id, simpleFlow);
+      await updateSettings(mainTenant.slug, { entry_flow: "bench-menu" });
+      apiFlowThroughput = await runApiThroughput("flow", 200, 8, () => "menu");
+    } finally {
+      apiChild.kill("SIGTERM");
+      await new Promise((r) => {
+        const timer = setTimeout(() => { apiChild.kill("SIGKILL"); r(undefined); }, 2000);
+        apiChild.once("exit", () => { clearTimeout(timer); r(undefined); });
+      });
+    }
+
     return {
       skipped: false,
       totalChunksInDb: chunkCountRow.total,
@@ -615,6 +721,12 @@ async function measureHotPath(secretKey: string) {
       reindexMs: round(reindexMs, 2),
       reindexDbQueries,
       bigDocChunks: bigDoc.chunks,
+      apiAgentTurnsPerSec: apiAgentThroughput.turnsPerSec,
+      apiAgentP50Ms: apiAgentThroughput.p50Ms,
+      apiAgentP95Ms: apiAgentThroughput.p95Ms,
+      apiFlowTurnsPerSec: apiFlowThroughput.turnsPerSec,
+      apiFlowP50Ms: apiFlowThroughput.p50Ms,
+      apiFlowP95Ms: apiFlowThroughput.p95Ms,
     };
   } finally {
     tracking = false;
@@ -637,6 +749,7 @@ async function main() {
   const { generateKey } = await import("../src/core/secrets.js");
   const secretKey = generateKey();
 
+  const srcLoc = measureSrcLoc(join(ROOT, "src"));
   const footprint = measureProdFootprint();
   const runtime = await measureCliAndServer(secretKey);
   const hotPath = await measureHotPath(secretKey);
@@ -646,6 +759,7 @@ async function main() {
     timestamp: new Date().toISOString(),
     nodeVersion: process.version,
     platform: `${process.platform}/${process.arch}`,
+    srcLoc,
     footprint,
     runtime,
     hotPath,
