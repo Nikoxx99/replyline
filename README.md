@@ -409,7 +409,7 @@ Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is
 
 ## Performance
 
-Replyline ships as a self-contained code-split bundle (0 runtime npm dependencies, 4.18 MiB runtime payload) inside a 54.5 MiB compressed Alpine + Node 26 Docker image, boots in ~93 ms to `/health`, and idles around ~58–74 MiB RSS — 84–96% smaller than typical self-hosted bot/workflow platforms. See [docs/performance.md](docs/performance.md) for full benchmarks and reproduction steps (`pnpm bench`).
+Replyline ships as a self-contained code-split bundle (0 runtime npm dependencies, 2.98 MiB runtime payload, 3.7 KiB entry) inside a 33.3 MiB compressed Alpine + Node 26 Docker image, boots in ~108 ms to `/health` (~48 ms CLI `--help`), idles around ~63–67 MiB RSS, and sustains ~750 flow turns/s (~367 AI agent turns/s with `LLM_PROVIDER=fake`) over the HTTP API — 90–98% smaller than typical self-hosted bot/workflow platforms. See [docs/performance.md](docs/performance.md) for full benchmarks and reproduction steps (`pnpm bench`).
 
 ## Tests
 
