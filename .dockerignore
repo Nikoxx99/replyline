@@ -4,11 +4,11 @@ node_modules
 dist
 test
 docs
-examples
 assets
 scripts/bench.ts
 scripts/mock-chatwoot.mjs
 *.md
+!examples/**/*.md
 .env
 .env.*
 *.log
