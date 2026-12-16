@@ -12,9 +12,12 @@ AI agents and menu chatbots for any messaging channel, with Chatwoot built in.
 Options:
   -V, --version           output the version number
   -t, --tenant <slug>     tenant to work on (or REPLYLINE_TENANT)
+      --json              machine-readable results and errors for CLI commands
   -h, --help              display help for command
 
 Commands:
+  init                    set up a sample bot and print a test request
+  doctor                  check the database, keys, providers and Chatwoot
   db                      database (migrate)
   secrets                 post-quantum encryption (generate-key, public-key, status, encrypt, rotate)
   tenant                  tenants (create, edit, list, webhook, api-key, panel)
@@ -44,6 +47,16 @@ for (let i = 0; i < rawArgs.length; i++) {
 
 const cmd = argv[0];
 
+// Keep this before all dynamic imports. Older Node releases cannot even link secrets.ts.
+if (Number(process.versions.node.split(".")[0]) < 26) {
+  const detail = `Replyline requires Node.js 26 or newer (found ${process.version}).`;
+  const fix = "Install Node.js 26 from https://nodejs.org/ or run: nvm install 26 && nvm use 26";
+  if (argv.includes("--json") && cmd === "doctor") console.log(JSON.stringify({ checks: [{ name: "Node", ok: false, detail, fix }] }));
+  else if (argv.includes("--json")) console.error(JSON.stringify({ error: { message: `${detail} ${fix}` } }));
+  else console.error(`${detail} ${fix}`);
+  process.exit(1);
+}
+
 if (!cmd || cmd === "-h" || cmd === "--help") {
   console.log(HELP);
   process.exit(0);
@@ -57,6 +70,10 @@ if (cmd === "-V" || cmd === "--version") {
 if (cmd === "secrets" && argv[1] === "generate-key" && !argv.includes("-h") && !argv.includes("--help")) {
   const { formatPublicKey, generateKey, parsePrivateKey } = await import("../core/secrets.js");
   const key = generateKey();
+  if (argv.includes("--json")) {
+    console.log(JSON.stringify({ REPLYLINE_SECRET_KEY: key, REPLYLINE_PUBLIC_KEY: formatPublicKey(parsePrivateKey(key).public) }));
+    process.exit(0);
+  }
   console.log(`REPLYLINE_SECRET_KEY=${key}`);
   console.log(`\n# Public key, for machines that only add tenants and tools (encrypt, never decrypt):`);
   console.log(`REPLYLINE_PUBLIC_KEY=${formatPublicKey(parsePrivateKey(key).public)}`);

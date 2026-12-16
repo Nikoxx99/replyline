@@ -19,14 +19,15 @@ async function call(base: string, token: string, method: string, path: string, b
     let res: Response;
     try {
       res = await fetch(url, {
-        method, signal: AbortSignal.timeout(15_000),
+        method, signal: AbortSignal.timeout(15_000), redirect: "error",
         // Chatwoot takes the token in api_access_token (and as Bearer in recent versions).
         headers: { "Content-Type": "application/json", api_access_token: token, Authorization: `Bearer ${token}` },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (e: any) {
       if (retrySafe && attempt < 2) { await sleep(400 * 2 ** attempt); continue; }
-      throw new ChatwootError(`Chatwoot ${method} ${path} failed: ${e?.name === "TimeoutError" ? "timed out" : e?.message ?? e}`, 0);
+      const reason = e?.name === "TimeoutError" ? "timed out" : e?.cause?.code || e?.cause?.message || e?.message;
+      throw new ChatwootError(`Chatwoot ${method} ${url} failed: ${reason}. Check the server URL and network.`, 0);
     }
     if ((res.status === 429 || (retrySafe && res.status >= 500)) && attempt < 2) {
       const after = Number(res.headers.get("retry-after"));
@@ -34,7 +35,12 @@ async function call(base: string, token: string, method: string, path: string, b
       continue;
     }
     const text = await res.text();
-    if (!res.ok) throw new ChatwootError(`Chatwoot ${method} ${path} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
+    if (!res.ok) {
+      // Error pages can echo submitted webhook secrets. Retain only the known authorization distinction.
+      const reason = /Access to this endpoint is not authorized for bots/i.test(text)
+        ? "This endpoint is not authorized for bots." : res.statusText;
+      throw new ChatwootError(`Chatwoot ${method} ${url} returned ${res.status}: ${reason}`, res.status);
+    }
     try { return text ? JSON.parse(text) : {}; } catch { return {}; }
   }
 }
@@ -102,7 +108,13 @@ export class ChatwootAdmin {
   private readonly base: string;
   constructor(url: string, accountId: number, private token: string) { this.base = `${url.replace(/\/$/, "")}/api/v1/accounts/${accountId}`; }
   private req(method: string, path: string, body?: unknown) { return call(this.base, this.token, method, path, body, method !== "POST"); }
-  async inboxes(): Promise<{ id: number; name: string; channel_type: string }[]> { return listOf(await this.req("GET", "/inboxes")); }
+  async inboxes(): Promise<{ id: number; name: string; channel_type: string }[]> {
+    const data = await this.req("GET", "/inboxes");
+    if (!Array.isArray(data) && !Array.isArray(data.payload)) {
+      throw new ChatwootError(`Expected a Chatwoot inbox list at ${this.base}/inboxes. Check --url and --account.`, 200);
+    }
+    return listOf(data);
+  }
   async agentBots(): Promise<{ id: number; name: string; outgoing_url: string; access_token?: string }[]> { return listOf(await this.req("GET", "/agent_bots")); }
   agentBot(id: number) { return this.req("GET", `/agent_bots/${id}`); }
   createAgentBot(name: string, description: string, outgoing_url: string) { return this.req("POST", "/agent_bots", { name, description, outgoing_url }); }
