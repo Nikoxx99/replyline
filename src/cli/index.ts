@@ -99,21 +99,31 @@ if (cmd === "serve") {
     console.error(`Error: ${e.message ?? e}`);
     process.exit(1);
   }
-  const [{ createApp, runQueuedTurn }, { startTurnWorker }, { closeDb }] = await Promise.all([
+  const [{ createApp, runQueuedTurn }, jobs, { closeDb }] = await Promise.all([
     import("../channels/webhook.js"), import("../core/jobs.js"), import("../core/db.js"),
   ]);
   const server = createApp().listen(port);
   // Picks up turns left behind by a crash, a deploy or a failure, and retries them.
-  const worker = startTurnWorker(runQueuedTurn);
+  const worker = jobs.startTurnWorker(runQueuedTurn);
   console.log(`Replyline listening on http://localhost:${port}`);
-  // Deploys send SIGTERM: stop taking work, let turns in progress finish, then close the database.
+  // Deploys send SIGTERM. Nobody should notice (R37): /ready turns 503 so the load balancer stops sending traffic,
+  // new connections are refused, turns and HTTP API requests in progress finish and get their answers, turns that
+  // were still waiting for their burst stay in the database for another instance, and whatever this process still
+  // holds is given back at once instead of when its lease ends. Docker's stop_grace_period must cover the wait.
+  const graceMs = Number(process.env.SHUTDOWN_GRACE_SECONDS ?? 50) * 1000;
   let closing = false;
   const shutdown = async (signal: string) => {
     if (closing) return;
     closing = true;
-    console.log(`${signal}: finishing turns in progress...`);
-    server.close();
-    await worker.stop();
+    console.log(`${signal}: finishing turns and requests in progress...`);
+    jobs.startStopping();
+    const closed = new Promise<void>((ok) => server.close(() => ok()));
+    server.closeIdleConnections();
+    await Promise.all([worker.stop(graceMs), jobs.drained(graceMs)]);
+    // Responses already sent finish leaving; keep-alive connections that stayed idle are closed.
+    server.closeIdleConnections();
+    await Promise.race([closed, new Promise((ok) => setTimeout(ok, 2_000).unref())]);
+    await jobs.releaseMine();
     await closeDb().catch(() => {});
     process.exit(0);
   };

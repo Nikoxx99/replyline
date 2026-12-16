@@ -36,9 +36,12 @@ async function call(base: string, token: string, method: string, path: string, b
     }
     const text = await res.text();
     if (!res.ok) {
-      // Error pages can echo submitted webhook secrets. Retain only the known authorization distinction.
+      // Error pages can echo submitted webhook secrets: keep only Chatwoot's own short error message (a closed
+      // WhatsApp window, a missing permission), which is what an operator needs to read in the event log.
+      let said = "";
+      try { const j = JSON.parse(text); said = String(j?.message ?? j?.error ?? (Array.isArray(j?.errors) ? j.errors.join(", ") : "")); } catch {}
       const reason = /Access to this endpoint is not authorized for bots/i.test(text)
-        ? "This endpoint is not authorized for bots." : res.statusText;
+        ? "This endpoint is not authorized for bots." : said.replace(/https?:\/\/\S+/g, "[url]").slice(0, 200) || res.statusText;
       throw new ChatwootError(`Chatwoot ${method} ${url} returned ${res.status}: ${reason}`, res.status);
     }
     try { return text ? JSON.parse(text) : {}; } catch { return {}; }
@@ -60,11 +63,18 @@ export class ChatwootClient {
   }
   private req(method: string, path: string, body?: unknown, retrySafe = method === "GET") { return call(this.base, this.token, method, path, body, retrySafe); }
 
-  /** Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere. */
-  sendMessage(id: number, content: string, items?: SelectItem[]) {
-    return this.req("POST", `/conversations/${id}/messages`, items?.length
-      ? { content, message_type: "outgoing", private: false, content_type: "input_select", content_attributes: { items } }
-      : { content, message_type: "outgoing", private: false });
+  /**
+   * Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere.
+   * `ref` goes in content_attributes.replyline: Chatwoot reports the new message back to the bot with it, which tells
+   * Replyline the message arrived even when the response to this call was lost.
+   */
+  sendMessage(id: number, content: string, items?: SelectItem[], ref?: string) {
+    const attrs = { ...(items?.length ? { items } : {}), ...(ref ? { replyline: ref } : {}) };
+    return this.req("POST", `/conversations/${id}/messages`, {
+      content, message_type: "outgoing", private: false,
+      ...(items?.length ? { content_type: "input_select" } : {}),
+      ...(Object.keys(attrs).length ? { content_attributes: attrs } : {}),
+    });
   }
 
   /** Internal note visible only to human agents. */

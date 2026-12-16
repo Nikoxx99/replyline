@@ -1,5 +1,5 @@
 // Stability audit with real processes: kill -9 at every step of a turn, replicas sharing a database, SIGTERM,
-// dropped connections and concurrent migrations. Same conventions as stability.test.ts: `todo` tests document bugs.
+// dropped connections and concurrent migrations. Same conventions as stability.test.ts.
 import { admin, createSchema, dropSchema, schema } from "./stability-env.js";
 import { test, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -114,7 +114,7 @@ test("kill -9 while the model works: answered once", async () => {
   assert.equal((await killAt(102, (c) => c.url.startsWith("/biz/orders/"))).length, 1);
 });
 
-bug("R12", "kill -9 after Chatwoot took the answer and before it is saved: answered once", async () => {
+test("[R12] kill -9 after Chatwoot took the answer and before it is saved: answered once", async () => {
   const replies = await killAt(103, (c) => c.action === "messages" && c.body?.private === false);
   assert.equal(replies.length, 1, `the customer got the answer ${replies.length} times`);
 });
@@ -153,7 +153,7 @@ test("the server survives losing every database connection in the middle of its 
   assert.deepEqual(convs.map((c) => world.replies(c).length), [1, 1, 1]);
 });
 
-bug("R37", "SIGTERM lets the turns in progress finish before the process ends", async () => {
+test("[R37] SIGTERM lets the turns in progress finish before the process ends", async () => {
   const s = await serve({ TURN_LEASE_SECONDS: "180" });
   const g = gate();
   world.state.rule = async (c) => {
@@ -169,7 +169,7 @@ bug("R37", "SIGTERM lets the turns in progress finish before the process ends", 
   assert.equal(world.replies(400).length, 1, `no answer, and the turn stays locked for ${rows[0]?.wait} s more. Log: ${s.log().slice(-300)}`);
 });
 
-bug("R37", "SIGTERM while an answer is being sent does not repeat it after the deploy", async () => {
+test("[R37] SIGTERM while an answer is being sent does not repeat it after the deploy", async () => {
   const s = await serve();
   const g = gate();
   world.state.rule = async (c) => {
@@ -186,7 +186,7 @@ bug("R37", "SIGTERM while an answer is being sent does not repeat it after the d
   assert.equal(world.replies(401).length, 1, `the customer got the answer ${world.replies(401).length} times`);
 });
 
-bug("R37", "SIGTERM lets an HTTP API request in progress get its answer", async () => {
+test("[R37] SIGTERM lets an HTTP API request in progress get its answer", async () => {
   const s = await serve();
   const g = gate();
   world.state.rule = async (c) => {

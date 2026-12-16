@@ -7,8 +7,9 @@
 // The same flows, agent, tools, handoffs, learning and metrics run as with Chatwoot.
 import { getTenant, checkApiKey, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { query } from "../core/db.js";
-import { logEvent, markHandled } from "../core/conversations.js";
+import { clean, logEvent, markHandled, toJson } from "../core/conversations.js";
 import { saveSession } from "../core/flows.js";
+import { inProgress } from "../core/jobs.js";
 import { processTurn, resolveMedia, type Channel } from "../core/turn.js";
 import { validateSchema, type JsonSchema } from "../core/schema.js";
 import { config } from "../core/config.js";
@@ -86,12 +87,17 @@ export const channelConversation = async (tenantId: string, externalId: string, 
 
 const setConvStatus = (tenantId: string, conversationId: number, status: Status) =>
   query("UPDATE channel_conversations SET status=$3, updated_at=now() WHERE tenant_id=$1 AND conversation_id=$2", [tenantId, conversationId, status]);
+const convStatus = async (tenantId: string, conversationId: number) =>
+  (await query<{ status: Status }>("SELECT status FROM channel_conversations WHERE tenant_id=$1 AND conversation_id=$2", [tenantId, conversationId])).rows[0]?.status;
+
+/** What the API answered for a message, stored so the same request sent again gets the same answer (R05). */
+type StoredReply = { replies: ApiReply[]; actions: ApiAction[]; handoff?: { category: string; reason: string; note?: string } };
 
 /** Handles one message from an outside app and returns what to show the customer. */
 export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   const parsed = validateSchema<ParsedMessage>(MESSAGE_SCHEMA, input);
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${i.path}: ${i.message}`).join("; "));
-  const req = parsed.data, text = req.message.text.trim();
+  const req = parsed.data, text = clean(req.message.text.trim());
   const base = { conversation_id: req.conversation_id, status: "bot" as Status, replies: [] as ApiReply[], actions: [] as ApiAction[] };
 
   if (req.role === "agent") {
@@ -121,7 +127,7 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
 
   // Upsert the conversation (a resolved conversation that gets a new message becomes the bot's again)
   // and store the customer message atomically; duplicate external_ids return the prior handled flag.
-  const { rows: [row] } = await query<{ conversation_id: number; status: Status; id: string | null; prev_handled: boolean | null }>(
+  const { rows: [row] } = await query<{ conversation_id: number; status: Status; id: string | null; prev_handled: boolean | null; prev_reply: StoredReply | null }>(
     `WITH conv AS (
        INSERT INTO channel_conversations (tenant_id, channel, external_id) VALUES ($1,$2,$3)
        ON CONFLICT (tenant_id, channel, external_id) DO UPDATE SET
@@ -132,24 +138,33 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
        SELECT $1, conv.conversation_id, $4, 'customer', $5, conv.status <> 'bot', $6 FROM conv
        ON CONFLICT (tenant_id, conversation_id, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id
      )
-     SELECT conv.conversation_id, conv.status, (SELECT id FROM ins) AS id,
-       (SELECT handled FROM messages m WHERE m.tenant_id=$1 AND m.conversation_id=conv.conversation_id AND m.external_id=$4 AND NOT EXISTS (SELECT 1 FROM ins)) AS prev_handled
-     FROM conv`,
+     SELECT conv.conversation_id, conv.status, (SELECT id FROM ins) AS id, prev.handled AS prev_handled, prev.reply AS prev_reply
+     FROM conv LEFT JOIN messages prev ON prev.tenant_id=$1 AND prev.conversation_id=conv.conversation_id AND prev.external_id=$4
+       AND NOT EXISTS (SELECT 1 FROM ins)`,
     [tenant.id, API_CHANNEL, req.conversation_id, req.message.id ?? null, text, attachments.length ? JSON.stringify(attachments) : null],
   );
   const id = row.conversation_id, repeated = !row.id;
   base.status = row.status;
-  if (repeated && (row.prev_handled ?? true)) return { ...base, result: "duplicate" };
+  // Already answered: the app did not get the response (a timeout, a deploy), so it gets the same answer again.
+  if (repeated && (row.prev_handled ?? true)) return { ...base, ...(row.prev_reply ?? {}), result: "duplicate" };
   if (base.status !== "bot") return { ...base, result: "stored" };
 
   const channel = new CollectingChannel();
   if (attachments.length || repeated) await resolveMedia(tenant.id, id, tenant);
-  const result = await processTurn(tenant, id, { channel: API_CHANNEL, buttons: req.buttons, contact: { name: req.contact?.name, email: req.contact?.email, phone: req.contact?.phone } }, channel);
+  const result = await processTurn(tenant, id, { channel: API_CHANNEL, buttons: req.buttons, contact: { name: req.contact?.name, email: req.contact?.email, phone: req.contact?.phone } }, channel, {
+    // An agent who took over while the model was thinking stops the answer (R18).
+    stillOurs: async () => (await convStatus(tenant.id, id)) === "bot",
+  });
+  if (result.action === "cancelled") base.status = (await convStatus(tenant.id, id)) ?? base.status;
   if (channel.status && channel.status !== base.status) { await setConvStatus(tenant.id, id, channel.status); base.status = channel.status; }
-  return {
-    ...base, replies: channel.replies, actions: channel.actions, result: result.action,
+  const reply: StoredReply = {
+    replies: channel.replies, actions: channel.actions,
     ...(result.action === "handoff" ? { handoff: { category: result.category, reason: result.reason, note: channel.notes.at(-1) } } : {}),
   };
+  if (result.burstIds?.length) {
+    await query("UPDATE messages SET reply=$3 WHERE tenant_id=$1 AND id = ANY($2::bigint[])", [tenant.id, result.burstIds, toJson(reply)]);
+  }
+  return { ...base, ...reply, result: result.action };
 }
 
 /** Changes who handles an outside conversation. "resolved" also proposes FAQs and closes any flow. */
@@ -193,7 +208,8 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
   if (mMsg) {
     const parsed = validateSchema<ParsedMessage>(MESSAGE_SCHEMA, body);
     if (!parsed.success) return jsonRes({ error: { code: "invalid_request", message: "Invalid request.", issues: parsed.error.issues } }, 400);
-    try { return jsonRes(await handleApiMessage(tenant, parsed.data)); } catch (e) {
+    // Tracked, so a shutdown lets the request get its answer (R37).
+    try { return jsonRes(await inProgress(handleApiMessage(tenant, parsed.data))); } catch (e) {
       // The message is stored and still unanswered: sending it again with the same id answers it.
       console.error(`[${tenant.slug}] api`, e);
       return jsonRes({ error: { code: "temporarily_unavailable", message: "Could not answer now; send the same message again.", retry: true } }, 503);

@@ -132,7 +132,7 @@ export async function readCappedBytes(res: Response, max: number, strict = false
  * Calls the business's API. Never throws: the agent gets the error as text and decides what to do.
  * Server-bound parameters come from `ctx` and override whatever the model sent.
  */
-export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx: ToolContext = {}): Promise<string> {
+export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx: ToolContext = {}, opts: { idempotencyKey?: string } = {}): Promise<string> {
   const args: Record<string, unknown> = { ...input };
   for (const p of t.parameters) {
     if (p.from) args[p.name] = ctx[p.from] || undefined;
@@ -161,7 +161,13 @@ export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx:
         // Redirects are followed by hand and only on the same origin: the headers carry the business's keys.
         redirect: "manual",
         signal: AbortSignal.timeout(config.toolTimeoutMs),
-        headers: { Accept: "application/json, text/plain;q=0.9, */*;q=0.5", ...(t.method === "POST" ? { "Content-Type": "application/json" } : {}), ...t.headers },
+        headers: {
+          Accept: "application/json, text/plain;q=0.9, */*;q=0.5",
+          ...(t.method === "POST" ? { "Content-Type": "application/json" } : {}),
+          // The same key on every retry of a turn: an API that supports it applies the change once.
+          ...(t.method === "POST" && opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),
+          ...t.headers,
+        },
         body: t.method === "POST" ? JSON.stringify(rest) : undefined,
       });
       const loc = res.headers.get("location");
@@ -180,8 +186,11 @@ export async function runTool(t: AgentTool, input: Record<string, unknown>, ctx:
   }
 }
 
+/** Runs a tool for the agent; the turn passes its own to remember calls that change data. */
+export type ToolRunner = (t: AgentTool, input: Record<string, unknown>) => Promise<string>;
+
 /** Turns the tenant's active tools into AI SDK tools. */
-export function toToolSet(tools: AgentTool[], ctx: ToolContext = {}): ToolSet {
+export function toToolSet(tools: AgentTool[], ctx: ToolContext = {}, run: ToolRunner = (t, input) => runTool(t, input, ctx)): ToolSet {
   const set: ToolSet = {};
   for (const t of tools) {
     // Server-bound parameters are not offered to the model at all.
@@ -193,7 +202,7 @@ export function toToolSet(tools: AgentTool[], ctx: ToolContext = {}): ToolSet {
         properties: Object.fromEntries(visible.map((p) => [p.name, { type: p.type, description: p.description }])),
         required: visible.filter((p) => p.required).map((p) => p.name),
       }),
-      execute: (input: Record<string, unknown>) => runTool(t, input, ctx),
+      execute: (input: Record<string, unknown>) => run(t, input),
     });
   }
   return set;
