@@ -8,16 +8,15 @@ COPY scripts/build.mjs ./scripts/build.mjs
 RUN pnpm build
 
 FROM alpine:3.25
-RUN apk add --no-cache libstdc++ libgcc libatomic ca-certificates \
+RUN apk add --no-cache nodejs ca-certificates \
   && addgroup -g 1000 -S replyline \
-  && adduser -u 1000 -S replyline -G replyline
-COPY --from=build /usr/local/bin/node /usr/local/bin/node
+  && adduser -u 1000 -S replyline -G replyline \
+  && ln -s /app/dist/cli/index.js /usr/local/bin/replyline
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build --chown=replyline:replyline /app/dist ./dist
 COPY --chown=replyline:replyline migrations ./migrations
 COPY --chown=replyline:replyline package.json ./
-RUN ln -s /app/dist/cli/index.js /usr/local/bin/replyline
 USER replyline
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
