@@ -442,6 +442,26 @@ test("[R17] a takeover holds even when Chatwoot could not move the conversation 
   assert.deepEqual(world.replies(52), [], "the bot talks over the agent");
 });
 
+test("a takeover leaves the tenant's note once, and Pending gives the conversation back", async () => {
+  await updateSettings(tenant.slug, { takeover_note: "Mark as pending to give it back" });
+  const t = await getTenant(tenant.slug);
+  try {
+    await handleEvent(t, human(54, "Hi, Maria here"));
+    assert.deepEqual(world.statuses(54), ["open"]);
+    assert.deepEqual(world.notes(54).map((n) => n.body.content), ["Mark as pending to give it back"]);
+    // The conversation is Open now: her next replies do not repeat the note.
+    const more = human(54, "one more thing");
+    more.conversation.status = "open";
+    await handleEvent(t, more);
+    assert.equal(world.notes(54).length, 1);
+    await handleEvent(t, incoming(54, "do you ship to Canada?"));
+    assert.deepEqual(world.replies(54), []);
+    await handleEvent(t, statusChanged(54, "pending"));
+    await handleEvent(t, incoming(54, "do you ship to Canada?"));
+    assert.equal(world.replies(54).length, 1);
+  } finally { await updateSettings(tenant.slug, { takeover_note: null }); }
+});
+
 test("[R18] in the HTTP API, an agent taking over while the model thinks stops the bot", async () => {
   const g = holdOrder(53);
   const turn = api({ conversation_id: "takeover", message: { id: "t1", text: ORDER(53) } });

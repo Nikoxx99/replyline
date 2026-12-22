@@ -193,7 +193,11 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
       // If that fails, the takeover still holds (see humanHasIt).
       if (conversation.status === "pending" && tenant.settings?.human_takeover !== false) {
         try {
-          await (client ?? new ChatwootClient(tenant)).setStatus(conversationId, "open");
+          const cw = client ?? new ChatwootClient(tenant);
+          await cw.setStatus(conversationId, "open");
+          // Tells the team how to give the conversation back; the takeover does not depend on it.
+          const note = tenant.settings?.takeover_note;
+          if (typeof note === "string" && note.trim()) await cw.sendPrivateNote(conversationId, note.trim());
         } catch (e: any) {
           await logEvent(tenant.id, conversationId, "error", { action: "takeover", message: String(e?.message ?? e).slice(0, 300) });
         }

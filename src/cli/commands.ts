@@ -176,7 +176,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(Boolean(v.json), { name: t.name, slug: t.slug, webhook }, () => console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${webhook}`));
   },
   "tenant edit": async ({ args }) => {
-    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds handoff-message handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns");
+    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns");
     const slug = need(p, 0, "slug"), burst = numOpt(v["burst-seconds"]);
     if (burst !== undefined && !(burst >= 0 && burst <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
     if (v["handoff-priority"] && !["urgent", "high", "medium", "low", "none"].includes(v["handoff-priority"])) throw new Error("--handoff-priority: urgent, high, medium, low or none.");
@@ -191,7 +191,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       return x === "all" ? null : c;
     };
     const settings: Record<string, unknown> = {
-      burst_seconds: burst, handoff_message: v["handoff-message"],
+      burst_seconds: burst, handoff_message: v["handoff-message"], takeover_note: clr(v["takeover-note"]),
       handoff_team_id: ids(v["handoff-team"])?.[0] ?? (v["handoff-team"] === "none" ? null : undefined),
       handoff_labels: list(clr(v["handoff-labels"]) ?? undefined) ?? (v["handoff-labels"] === "none" ? null : undefined),
       handoff_priority: clr(v["handoff-priority"]), inboxes: ids(v.inboxes, "all"),
