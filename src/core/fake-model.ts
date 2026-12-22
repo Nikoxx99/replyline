@@ -44,6 +44,14 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
   }
 
   const question = textOf(last?.content), q = stripAccents(question);
+  // Claims work it did not do ("just say ..."), and when it is caught uses the tool, admits it or insists.
+  if (q.startsWith("[automatic check")) {
+    const asked = textOf(options.prompt.filter((m) => m.role === "user").at(-2)?.content);
+    if (/insist/.test(asked)) return say("Yes, I have recorded it.");
+    const t = options.tools?.find((x) => x.type === "function" && q.includes(x.name));
+    return t ? [{ type: "tool-call", toolCallId: `fake-${Date.now()}`, toolName: t.name, input: JSON.stringify({ meal: asked }) }] : say("I can't record it here.");
+  }
+  if (/^just say/.test(q)) return say("Done, I have recorded your lunch.");
   // Uses a tool when a word of its name shows up in the question (e.g. get_order ↔ "order").
   for (const t of options.tools ?? []) {
     if (t.type !== "function") continue;

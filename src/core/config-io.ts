@@ -23,6 +23,7 @@ const ToolEntry = z.object({
   headers: z.record(z.string(), z.string()).default({}).describe('values may be "${env:NAME}" placeholders, read when the file is applied'),
   parameters: z.array(Param).default([]), active: z.boolean().default(true),
   context: z.boolean().default(false).describe("called before every AI answer and given to the model, instead of leaving the call to it"),
+  claim: z.string().min(1).max(500).nullable().optional().describe("regular expression of what an answer says when this tool has run; an answer that says it without running the tool is not sent"),
 }).strict();
 
 const EvalEntry = z.object({
@@ -75,7 +76,7 @@ export async function exportConfig(tenant: Tenant, opts: { knowledge?: boolean }
       chatwoot_url: tenant.chatwoot_url, chatwoot_account_id: tenant.chatwoot_account_id, settings: tenant.settings ?? {},
     },
     tools: tools.map((t) => ({
-      name: t.name, description: t.description, method: t.method, url: t.url, active: t.active, context: t.context,
+      name: t.name, description: t.description, method: t.method, url: t.url, active: t.active, context: t.context, ...(t.claim ? { claim: t.claim } : {}),
       // Keys stay in the database: the file names the variable that must hold each one.
       headers: Object.fromEntries(Object.keys(t.headers).map((h) => [h, `\${env:${envName(t.name, h)}}`])),
       parameters: t.parameters.map((p) => ({ ...p, required: p.required !== false })) as ConfigFile["tools"][number]["parameters"],
@@ -189,9 +190,9 @@ export async function planConfig(input: unknown, opts: { slug?: string; prune?: 
     } catch (e: any) {
       errors.push(`tools.${tool.name}: ${e.message}`);
     }
-    const want = { description: tool.description.trim(), method: tool.method, url: tool.url, parameters: tool.parameters, headers: resolved, active: tool.active, context: tool.context };
+    const want = { description: tool.description.trim(), method: tool.method, url: tool.url, parameters: tool.parameters, headers: resolved, active: tool.active, context: tool.context, claim: tool.claim ?? null };
     const now = have && {
-      description: have.description, method: have.method, url: have.url, active: have.active, context: have.context, headers: have.headers,
+      description: have.description, method: have.method, url: have.url, active: have.active, context: have.context, claim: have.claim ?? null, headers: have.headers,
       parameters: have.parameters.map((p) => ({ ...p, required: p.required !== false, description: p.description ?? "" })),
     };
     changes.push({ kind: "tool", name: tool.name, action: !have ? "create" : same(now, want) ? "unchanged" : "update" });

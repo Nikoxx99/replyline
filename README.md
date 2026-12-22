@@ -303,6 +303,7 @@ replyline config schema -o replyline.schema.json                # JSON Schema fo
 - **Images.** The answering model (or `IMAGE_MODEL`) describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
 - **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
 - **Context tools.** A tool added with `--context` (or `"context": true`) is called before every AI answer and its result goes into the prompt, so the model cannot forget to look it up: allergies, the plan the customer pays for, an open debt. Its required parameters must come from the conversation (`--bind`). It also saves the extra model call a tool normally costs.
+- **Claims.** Models sometimes answer "I've booked it" without calling the tool. Give the tool a `--claim`, a regular expression of what such an answer says (`"I('ve| have) (booked|scheduled)"`), and Replyline holds back any answer that says it when the tool did not run: the model gets one chance to call it or correct itself, and if it insists a person takes over. Tools that share words can share the expression; one of them having run is enough.
 - **Handoff** with a category: `no_info`, `asked_for_human`, `complaint`, `payment`, `upset` or `other`. The private note in Chatwoot shows the category and the reason. The customer gets the tenant's `--handoff-message` if it has one; otherwise the model writes a short message in the customer's language.
 
 ## Languages
@@ -410,7 +411,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `kb rm <id>` | Deletes it (asks first, or `--yes`) |
 | `kb search <query>` | Shows what the agent would find |
 | `kb export <folder>` | Saves everything as `.md`, for backups or to version it in git |
-| `tool add <name> -d --url [--method] [--param] [--header] [--bind] [--context]` | Creates or replaces a call to the business API; `--context` loads it before every AI answer |
+| `tool add <name> -d --url [--method] [--param] [--header] [--bind] [--context] [--claim]` | Creates or replaces a call to the business API; `--context` loads it before every AI answer; `--claim` checks that answers saying it ran are true |
 | `tool import <file.json>` | Creates several from a JSON file |
 | `tool list / show / test / enable / disable / rm` | Manages tools |
 | `faq pending [--status]` | Learned FAQs waiting for review |
