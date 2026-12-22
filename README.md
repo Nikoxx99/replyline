@@ -247,7 +247,7 @@ The response is `sent`, `duplicate` or `skipped`, with `why`: `customer_writing`
 ## Chatwoot
 
 - **Statuses.** The bot handles **Pending** conversations and moves them to **Open** on handoff.
-- **A person takes over.** When an agent replies in a Pending conversation (also from the WhatsApp phone app), Replyline moves it to Open and drops whatever it was about to say. Automation rules and campaigns do not count as people. Turn it off with `tenant edit <slug> --no-human-takeover`.
+- **A person takes over.** When an agent replies in a Pending conversation (also from the WhatsApp phone app), Replyline moves it to Open and drops whatever it was about to say. Automation rules and campaigns do not count as people. Turn it off with `tenant edit <slug> --no-human-takeover`. To hand it back, use **Mark as pending** (the arrow next to **Resolve**); `--takeover-note "..."` leaves that reminder as a private note, in your team's words, every time a person takes over (`none` removes it).
 - **Handoff routing.** `tenant edit <slug> --handoff-team 3 --handoff-labels bot-handoff --handoff-priority high` applies to every handoff; a flow's `handoff` node can override them.
 - **Where the bot answers.** `--inboxes 1,4` limits it to some inboxes; `--skip-labels vip,legal` keeps it out of conversations with those labels.
 - **Pilot.** `--only-contacts +15550102030,+15550102031` makes the bot answer those numbers only. Nothing is stored about anyone else, and their new conversations go straight to **Open**, as if there were no bot. `--only-contacts all` ends the pilot. Set it before `chatwoot connect`.
@@ -391,7 +391,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
 | `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
 | `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
-| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--only-contacts`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
+| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, `--takeover-note`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--only-contacts`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
 | `tenant api-key <slug>` | Creates the key for the HTTP API channel |
 | `chatwoot connect <slug> --url --account [--inboxes] [--base-url] [--allow-local]` | Creates or updates the bot in Chatwoot, assigns the chosen inboxes and stores its token and signing secret |
 | `chatwoot status <slug>` | Which inboxes have the bot |
