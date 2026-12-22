@@ -13,6 +13,7 @@ import {
   clean, commitTurn, logEvent, pendingMedia, redact, setMessageText, withConversationLock, withConversationTurn,
   type BurstMessage, type Turn, type TurnCommit,
 } from "./conversations.js";
+import { isModelRefusal } from "./llm.js";
 import { messageText } from "./media.js";
 import { runTool, toolFromRow, type AgentTool, type ToolContext } from "./tools.js";
 import { config } from "./config.js";
@@ -391,7 +392,9 @@ export async function giveUp(tenant: Tenant, conversationId: number, ctx: TurnCo
   const plan: Plan = {
     id: randomUUID(), handoff: true, fallback: true, version: job?.version,
     deliveries: handoffDeliveries(tenant, {
-      text, note: `Replyline could not answer after ${config.turnMaxAttempts} attempts and handed the conversation over. Last error: ${message}`,
+      text, note: isModelRefusal(error)
+        ? `The AI provider refused the request, so the bot cannot answer until its credit, key or model is fixed (replyline doctor). Error: ${message}`
+        : `Replyline could not answer after ${config.turnMaxAttempts} attempts and handed the conversation over. Last error: ${message}`,
     }, true),
     // Every unanswered message: the person reads them all.
     commit: { botReply: [...delivered, text].join("\n\n"), session: null, event: { kind: "handoff", detail: { category: "other", reason, error: message } } },

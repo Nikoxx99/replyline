@@ -12,7 +12,7 @@ import {
   type TurnContext, type TurnJob,
 } from "../core/jobs.js";
 import { giveUp, processTurn, resolveMedia, type Channel, type TurnOutcome } from "../core/turn.js";
-import { isModelOutage } from "../core/llm.js";
+import { isModelOutage, isModelRefusal } from "../core/llm.js";
 import { query, withTx } from "../core/db.js";
 import { ChatwootClient } from "./chatwoot.js";
 import { handleApiRoute } from "./api.js";
@@ -265,6 +265,7 @@ async function drop(tenant: Tenant, job: TurnJob, error: string): Promise<Failed
 /**
  * What a failed attempt leads to:
  * - The model provider is down or overloaded: wait it out for 10 minutes without using up attempts.
+ * - The provider refuses the account (no credit, bad key, retired model): a person takes it now.
  * - Otherwise retry with backoff, and after the last attempt hand the conversation to a person (giveUp).
  * - The handoff itself failed (Chatwoot is down): keep trying, without using up attempts, for a day (R02).
  */
@@ -279,7 +280,7 @@ async function failed(tenant: Tenant, job: TurnJob, channel: Channel | undefined
   try {
     if (job.state?.plan?.fallback) return job.age_seconds < 86_400 ? await retry(false) : await drop(tenant, job, error);
     if (isModelOutage(e) && job.age_seconds < 600) return await retry(false);
-    if (job.attempts < config.turnMaxAttempts) return await retry(true);
+    if (job.attempts < config.turnMaxAttempts && !isModelRefusal(e)) return await retry(true);
     if (!channel) return await drop(tenant, job, error);
     const out = await giveUp(tenant, job.conversation_id, job.context, channel, e, job);
     if (out.action === "cancelled") await finishTurn(job);

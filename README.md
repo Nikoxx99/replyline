@@ -242,7 +242,7 @@ The response carries `replies` (with `options` for menus), `status` (`bot`, `hum
 - **Webhook delivery.** Replyline stores the message, attachments and turn before returning 200. Chatwoot retries only HTTP 429 and 500, three times, three seconds apart. It does not retry a 502, 503, timeout or connection refusal. On failure it normally opens a Pending conversation for a person unless the account enables `keep_pending_on_bot_failure`.
 - **Turns survive crashes and deploys.** The instance that received the message answers it right away; a worker in every instance picks up turns left behind, with a lease that is renewed while the turn runs, so no two instances answer the same turn. On SIGTERM, `serve` turns `/ready` to 503, finishes the turns and HTTP API requests in progress (up to `SHUTDOWN_GRACE_SECONDS`, 50 by default) and gives back what it still holds; set your orchestrator's grace period a bit longer (the bundled `docker-compose.yml` uses 70 seconds).
 - **Retries never repeat what was done.** A turn saves its answer as a plan before sending anything, and its progress after each message. A retry continues the plan where it stopped: it does not ask the model again, does not repeat a tool call that changes data (POST tools also get an `Idempotency-Key` header that stays the same across retries), and does not resend a message that Chatwoot confirmed (every bot message carries `content_attributes.replyline`, and Chatwoot reports it back to the bot).
-- **Retries, then a person.** A failed turn is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why. A model provider that is down or rate limited is waited out for 10 minutes before attempts count. If Chatwoot itself is down, the handoff keeps trying, for up to a day, until a person has the conversation.
+- **Retries, then a person.** A failed turn is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why. A model provider that is down or rate limited is waited out for 10 minutes before attempts count. One that refuses the account (no credit, a bad key, a retired model) sends the conversation to a person at once. If Chatwoot itself is down, the handoff keeps trying, for up to a day, until a person has the conversation.
 - **Takeovers hold.** When a person replies, Replyline remembers it: a late or repeated webhook of an older customer message, or a move to Open that Chatwoot failed, does not wake the bot. Moving the conversation back to Pending gives it back to the bot; after 30 minutes without a person's reply, a conversation still in Pending goes back to the bot too.
 - **Monitoring.** `GET /ready` returns the queue: pending turns, turns running, turns retrying after an error, the age of the oldest one and the worker's last poll.
 - **Scales out.** Run as many instances as you need against the same Postgres: bursts, turns and migrations coordinate through it.
@@ -280,8 +280,8 @@ replyline config schema -o replyline.schema.json                # JSON Schema fo
 ## What it does with each message
 
 - **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message.
-- **Voice notes.** They are transcribed (OpenAI `gpt-4o-mini-transcribe` by default) and treated as text: `[Voice note] ...`.
-- **Images.** The answering model describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
+- **Voice notes.** They are transcribed (OpenAI `gpt-transcribe` by default, or Whisper on Cloudflare) and treated as text: `[Voice note] ...`.
+- **Images.** The answering model (or `IMAGE_MODEL`) describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
 - **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
 - **Handoff** with a category: `no_info`, `asked_for_human`, `complaint`, `payment`, `upset` or `other`. The private note in Chatwoot shows the category and the reason. The customer gets the tenant's `--handoff-message` if it has one; otherwise the model writes a short message in the customer's language.
 
@@ -417,10 +417,30 @@ Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is
 
 - **OpenAI** for answers, embeddings and voice notes (default).
 - **Anthropic** for answers (`LLM_PROVIDER=anthropic`), with OpenAI embeddings and transcription.
+- **Cloudflare Workers AI** for answers, embeddings and voice notes, with a free daily allowance: see below.
 - **Local models** (Ollama, vLLM, LiteLLM) through `OPENAI_BASE_URL`.
 - **fake**: no keys, for tests. A deterministic model that goes through the same path as the real ones, tools included.
 
-`EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-5-mini` and the Claude models do); otherwise set `IMAGES=false`.
+`EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-6-luna` and the Claude models do); otherwise name one that does in `IMAGE_MODEL`, or set `IMAGES=false`.
+
+`LLM_REASONING_EFFORT` sets how much the model thinks before answering, in the model's own terms (`none`, `low`, `medium`...). Reasoning is billed as output and counts towards `MAX_OUTPUT_TOKENS`, so keep the cap well above the length of an answer.
+
+`replyline doctor` makes one small real call to each configured model, so it also catches a key without credit and a model the provider has retired.
+
+### Run it on Cloudflare's free allowance
+
+Workers AI gives every account 10,000 neurons a day at no charge. Create an API token with the Workers AI permission and set:
+
+```bash
+LLM_PROVIDER=cloudflare
+EMBEDDING_PROVIDER=cloudflare
+TRANSCRIPTION_PROVIDER=cloudflare
+CLOUDFLARE_ACCOUNT_ID=...
+CLOUDFLARE_API_TOKEN=...
+EMBEDDING_DIM=1024          # before the first db migrate
+```
+
+The defaults are `@cf/openai/gpt-oss-120b` for answers, `@cf/google/gemma-4-26b-a4b-it` for images, `@cf/baai/bge-m3` for search and `@cf/openai/whisper-large-v3-turbo` for voice notes; leave `LLM_MODEL`, `LLM_REASONING_EFFORT`, `IMAGE_MODEL`, `EMBEDDING_MODEL` and `TRANSCRIPTION_MODEL` out, or name other models from [its catalog](https://developers.cloudflare.com/workers-ai/models/). On the Workers Free plan, calls fail once the day's allowance is used and conversations go to a person until 00:00 UTC. On the Workers Paid plan, usage above the allowance is billed.
 
 ## Performance
 

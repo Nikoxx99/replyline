@@ -25,6 +25,9 @@ test("reads the handoff mark with its category and customer message", () => {
   assert.deepEqual(parseHandoff("HANDOFF: the customer wants a person"), { category: "other", reason: "the customer wants a person" });
   assert.deepEqual(parseHandoff("HANDOFF: [payment] refund request\nTe paso con una persona del equipo."),
     { category: "payment", reason: "refund request", message: "Te paso con una persona del equipo." });
+  assert.deepEqual(parseHandoff("HANDOFF: no_info <not in the context>\nUn asesor te ayuda."),
+    { category: "no_info", reason: "not in the context", message: "Un asesor te ayuda." });
+  assert.deepEqual(parseHandoff("HANDOFF: complaint"), { category: "complaint", reason: "no reason given" });
   assert.equal(parseHandoff("Sure, shipping costs $8. HANDOFF: not needed"), null);
 });
 
