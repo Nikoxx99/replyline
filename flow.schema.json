@@ -446,6 +446,10 @@
                 "description": "extra instructions for the AI agent in this conversation",
                 "maxLength": 4096
               },
+              "answer": {
+                "description": "answers the message that got here right away, instead of waiting for the next one",
+                "type": "boolean"
+              },
               "tools": {
                 "description": "names of the only tools the AI agent may use here; by default all of them",
                 "type": "array",

@@ -189,7 +189,7 @@ A flow is a JSON graph of nodes. The engine walks it with each customer message,
 | `tool` | Calls one of the tenant's tools with `{{templates}}`; the JSON reply is in `vars.<var>`; `on_error` on failures |
 | `branch` | Goes to the first case that matches (`equals`, `contains`, `matches`, `exists`), or `else` |
 | `action` | Changes the conversation: labels, custom attributes, team or agent, priority, status |
-| `agent` | Hands the conversation to the AI agent, with optional extra `instructions` and only the `tools` it needs there (a shorter prompt costs less) |
+| `agent` | Hands the conversation to the AI agent, with optional extra `instructions` and only the `tools` it needs there (a shorter prompt costs less). With `"answer": true` it answers the message that got there: an entry flow can `branch` on `{{input}}`, show the menu for a greeting and answer a question right away |
 | `handoff` | Hands it to a person: customer message, private note with what the flow captured, team, labels, priority |
 | `end` | Says goodbye and ends the flow; the next message starts over |
 
@@ -515,7 +515,6 @@ Done in v0.2:
 
 Next:
 
-- [ ] Answer the first message when an entry flow starts, instead of only showing the menu.
 - [ ] Alerts when the queue gets stuck or handoffs spike, and a screen to read conversations.
 - [ ] Multi-turn evals that also cover flows.
 - [ ] A fallback model from another provider when the main one is down.
