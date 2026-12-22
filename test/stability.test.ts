@@ -840,6 +840,11 @@ test("Cloudflare answers, embeds and transcribes, and its used-up allowance is n
   await answer(tenant, [], "do you ship to Canada?");
   assert.match(world.calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!.body.messages[0].content, /could not be read now: do not guess it/);
   await assert.rejects(addTool(tenant.id, { name: "bad_card", description: "x", url: `${world.base}/x`, context: true, parameters: [{ name: "n", type: "string", description: "n", required: true }] }), /bind n/);
+  config.reasoningEffort = "none";
+  await answer(tenant, [], "do you ship to Canada?");
+  const quick = world.calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!.body;
+  assert.deepEqual([quick.reasoning_effort, quick.chat_template_kwargs], [undefined, { enable_thinking: false }]);
+  config.reasoningEffort = "";
   await deleteTool(tenant.id, "customer_card");
   world.state.rule = plain;
 

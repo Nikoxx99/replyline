@@ -22,6 +22,7 @@ test("splits long texts into overlapping chunks", () => {
 test("reads the handoff mark with its category and customer message", () => {
   assert.deepEqual(parseHandoff("HANDOFF: [complaint] double charge"), { category: "complaint", reason: "double charge" });
   assert.deepEqual(parseHandoff("HANDOFF: [No info] I don't know"), { category: "no_info", reason: "I don't know" });
+  assert.deepEqual(parseHandoff("**HANDOFF: asked_for_human**  \nSomeone will write to you."), { category: "asked_for_human", reason: "no reason given", message: "Someone will write to you." });
   assert.deepEqual(parseHandoff("HANDOFF: the customer wants a person"), { category: "other", reason: "the customer wants a person" });
   assert.deepEqual(parseHandoff("HANDOFF: [payment] refund request\nTe paso con una persona del equipo."),
     { category: "payment", reason: "refund request", message: "Te paso con una persona del equipo." });

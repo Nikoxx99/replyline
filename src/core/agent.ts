@@ -63,9 +63,11 @@ export const buildSystemPrompt = (tenant: Tenant, hits: SearchHit[], withTools =
 /** "HANDOFF: [complaint] double charge\nA person will help you now" → category, reason and customer message. */
 export function parseHandoff(text: string): { category: HandoffCategory; reason: string; message?: string } | null {
   // The mark counts when it opens a line (models sometimes write a sentence before it), not when it is quoted mid-sentence.
-  const m0 = text.match(/(^|\n)\s*HANDOFF:/);
+  const m0 = text.match(/(^|\n)[\s*_]*HANDOFF:/);
   if (!m0) return null;
-  const [first, ...rest] = text.slice((m0.index ?? 0) + m0[0].length).trim().split("\n");
+  const [line, ...rest] = text.slice((m0.index ?? 0) + m0[0].length).trim().split("\n");
+  // Some models write the mark in bold.
+  const first = line.replace(/^[\s*_]+|[\s*]+$/g, "");
   // Some models leave the brackets out of the category, or keep the template's angle brackets around the reason.
   const m = first.match(/^\[([^\]]+)\]\s*(.*)$/) ?? first.match(new RegExp(`^(${HANDOFF_CATEGORIES.join("|")})\\b[\\s:-]*(.*)$`, "i"));
   const raw = (m?.[1] ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");

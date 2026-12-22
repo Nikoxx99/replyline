@@ -21,16 +21,19 @@ function cloudflare() {
   if (!config.cloudflareAccountId || !token) throw new ModelSetupError("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to use Cloudflare Workers AI.");
   return { token, url: `${config.cloudflareApiUrl}/accounts/${config.cloudflareAccountId}/ai` };
 }
-/** Workers AI rejects the `content: null` that the OpenAI protocol allows in a message that only calls tools. */
-const textInEveryMessage: typeof fetch = (url, init) => {
-  if (typeof init?.body !== "string" || !init.body.includes('"content":null')) return fetch(url, init);
+/** Where Workers AI departs from the OpenAI protocol. */
+const workersAiFetch: typeof fetch = (url, init) => {
+  if (typeof init?.body !== "string") return fetch(url, init);
   const body = JSON.parse(init.body);
+  // It rejects the null content of a message that only calls tools.
   for (const m of body.messages ?? []) m.content ??= "";
+  // Its open models think anyway with an effort of "none"; their chat template has the real switch.
+  if (body.reasoning_effort === "none") { delete body.reasoning_effort; body.chat_template_kwargs = { enable_thinking: false }; }
   return fetch(url, { ...init, body: JSON.stringify(body) });
 };
 const loadCloudflare = lazy(async () => {
   const { url, token } = cloudflare();
-  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare", fetch: textInEveryMessage });
+  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare", fetch: workersAiFetch });
 });
 
 /** The configuration cannot work as it is: retrying does not help. */
@@ -92,7 +95,7 @@ export async function complete(system: string, messages: ModelMessage[], name?: 
   await assertBudget();
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel(name)]);
   // The effort is set for the answering model; another one keeps its own default.
-  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name ? "" : undefined) });
+  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name && name !== config.llmModel ? "" : undefined) });
   await recordUsage("chat", { input: totalUsage.inputTokens, output: totalUsage.outputTokens });
   return text.trim();
 }
