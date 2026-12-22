@@ -155,6 +155,15 @@
                 "type": "string",
                 "description": "node after max_retries; by default the conversation goes to a human",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "tools": {
+                "description": "with fallback agent, names of the only tools the AI agent may use for the side question",
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{1,47}$"
+                }
               }
             },
             "required": [

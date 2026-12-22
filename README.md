@@ -184,7 +184,7 @@ A flow is a JSON graph of nodes. The engine walks it with each customer message,
 | Node | What it does |
 |---|---|
 | `message` | Sends text, then goes to `next` (none ends the flow) |
-| `menu` | Shows options and waits. Accepts the number, the label, a button tap or a `match` word. `fallback`: `retry` (ask again), `agent` (the AI answers the side question and the menu stays) or `classify` (the AI picks the option) |
+| `menu` | Shows options and waits. Accepts the number, the label, a button tap or a `match` word. `fallback`: `retry` (ask again), `agent` (the AI answers the side question and the menu stays; `tools` limits what it may call) or `classify` (the AI picks the option) |
 | `ask` | Asks and stores the answer in `vars.<var>`. `validate`: `text`, `number`, `email`, `phone` or `{ "pattern": "..." }`; pulls the value out of a sentence ("it's 4521" → `4521`). `save_to_attribute` copies it to the Chatwoot conversation |
 | `tool` | Calls one of the tenant's tools with `{{templates}}`; the JSON reply is in `vars.<var>`; `on_error` on failures |
 | `branch` | Goes to the first case that matches (`equals`, `contains`, `matches`, `exists`), or `else` |

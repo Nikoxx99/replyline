@@ -12,7 +12,7 @@ export type ValidationT = "text" | "number" | "email" | "phone" | { pattern: str
 export type MenuNodeT = {
   type: "menu"; text: string; options: { label: string; next: string; match?: string[] }[];
   buttons: "auto" | "always" | "never"; fallback: "retry" | "agent" | "classify";
-  retry_text?: string; max_retries: number; on_fail?: string;
+  retry_text?: string; max_retries: number; on_fail?: string; tools?: string[];
 };
 export type Node =
   | { type: "message"; text: string; next?: string }
@@ -72,6 +72,7 @@ const FLOW_SCHEMA: JsonSchema = {
             retry_text: str({ maxLength: 1024 }),
             max_retries: retriesProp,
             on_fail: idProp("node after max_retries; by default the conversation goes to a human"),
+            tools: { description: "with fallback agent, names of the only tools the AI agent may use for the side question", type: "array", maxItems: 50, items: str({ pattern: "^[a-z][a-z0-9_]{1,47}$" }) },
           }, ["text", "options"]),
           nodeObj("ask", {
             text: textReq, var: varProp(),
@@ -154,7 +155,7 @@ export function checkFlow(input: unknown, opts: { tools?: string[] } = {}): Flow
       if (node.buttons !== "never") for (const o of node.options) if (o.label.length > 20) warnings.push(`nodes.${name}: "${o.label}" is longer than 20 characters; WhatsApp buttons cut it`);
       if (node.buttons === "always" && node.options.length > 10) errors.push(`nodes.${name}: WhatsApp lists take at most 10 options`);
     }
-    if (node.type === "agent" && opts.tools) for (const t of node.tools ?? []) {
+    if ((node.type === "agent" || node.type === "menu") && opts.tools) for (const t of node.tools ?? []) {
       if (!opts.tools.includes(t)) errors.push(`nodes.${name}: the tool "${t}" does not exist for this tenant (replyline tool list)`);
     }
     if (node.type === "tool" && opts.tools && !opts.tools.includes(node.tool)) {
@@ -355,6 +356,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         pendingInput = false;
         let pick = matchOption(input, node.options);
         // A question outside the menu: the AI answers it and the menu stays where it was.
+        if (node.tools) s.vars._tools = node.tools; else delete s.vars._tools;
         if (pick === null && node.fallback === "agent") return done({ kind: "agent", question: input }, s);
         if (pick === null && node.fallback === "classify" && deps.classify) pick = await deps.classify(input, node.options.map((o) => o.label));
         if (pick === null) {
