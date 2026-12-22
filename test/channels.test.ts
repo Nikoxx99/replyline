@@ -222,6 +222,93 @@ test("inbox filter and labels keep the bot out", async () => {
   await refresh();
 });
 
+test("in a pilot only the listed numbers get the bot, and the rest go to people as if there were none", async () => {
+  await updateSettings(slug, { only_contacts: ["+57 300 111 2233"] });
+  await refresh();
+  const stranger = (conv: number, over: object = {}) => {
+    const p: any = wa(conv, "hello?", over);
+    p.sender = { id: 77, name: "Someone else", phone_number: "+573009998877" };
+    return p;
+  };
+  calls.length = 0;
+  const r = await handleEvent(tenant, stranger(120));
+  assert.equal(r.why, "not in the pilot");
+  assert.deepEqual(calls.map((c) => [c.url.split("/").at(-1), c.body.status]), [["toggle_status", "open"]]);
+  const human: any = stranger(120, { message_type: "outgoing" });
+  human.conversation.meta = { sender: { phone_number: "+573009998877" } };
+  human.sender = { id: 1, type: "user", name: "Agent" };
+  assert.equal((await handleEvent(tenant, human)).why, "not in the pilot");
+  assert.equal((await query("SELECT count(*)::int AS n FROM messages WHERE tenant_id=$1 AND conversation_id=120", [tenant.id])).rows[0].n, 0);
+  assert.equal((await handleEvent(tenant, wa(121, "do you ship to Canada?"))).action, "answered");
+  await updateSettings(slug, { only_contacts: null });
+  await refresh();
+  assert.notEqual((await handleEvent(tenant, stranger(122))).why, "not in the pilot");
+});
+
+test("triggers start their flow in the middle of anything, also while a person has the conversation", async () => {
+  const { flow, errors } = checkFlow({
+    id: "urgent", start: "call", triggers: ["chest pain", "no puedo respirar"], trigger_with_human: true,
+    nodes: { call: { type: "message", text: "Call 911 now.", next: "human" }, human: { type: "handoff", category: "other", reason: "urgent", priority: "urgent" } },
+  });
+  assert.deepEqual(errors, []);
+  await saveFlow(tenant.id, flow!);
+  const r: any = await handleEvent(tenant, wa(123, "I have a strong CHEST  pain since noon"));
+  assert.equal(r.action, "handoff");
+  assert.equal(r.flow, "urgent");
+  // The person has it now: a second alarm within 30 minutes is not repeated, and other messages are only stored.
+  await handleEvent(tenant, { event: "conversation_status_changed", status: "open", conversation: { id: 123, status: "open" } });
+  assert.equal((await handleEvent(tenant, wa(123, "chest pain again"))).action, "stored");
+  await handleEvent(tenant, { event: "conversation_status_changed", status: "open", conversation: { id: 124, status: "open" } });
+  assert.equal((await handleEvent(tenant, wa(124, "thanks"))).action, "stored");
+  calls.length = 0;
+  const again: any = await handleEvent(tenant, wa(124, "de repente no puedo réspirar"));
+  assert.equal(again.flow, "urgent");
+  assert.equal(calls.find((c) => c.url.endsWith("/messages"))?.body.content, "Call 911 now.");
+  await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='urgent'", [tenant.id]);
+});
+
+test("messages the business starts: once, never on top of the customer, and the reply continues their flow", async () => {
+  const { flow } = checkFlow({
+    id: "reminder", start: "ask",
+    nodes: {
+      ask: { type: "menu", text: "Can you make it at {{vars.time}}?", options: [{ label: "Yes", next: "ok" }, { label: "No", next: "ok" }] },
+      ok: { type: "message", text: "Noted: {{vars.ask}} for {{vars.time}}." },
+    },
+  });
+  await saveFlow(tenant.id, flow!);
+  const key = await rotateApiKey(slug);
+  await refresh();
+  const post = async (body: object) => {
+    const res = await createApp().request(`/v1/tenants/${slug}/outbound`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as any };
+  };
+  assert.equal((await post({ id: "a", conversation_id: 130 })).status, 400);
+  assert.equal((await post({ id: "a", conversation_id: 130, text: "hi" })).status, 422, "a conversation nobody started");
+  await handleEvent(tenant, wa(130, "do you ship to Canada?"));
+  assert.equal((await post({ id: "a", conversation_id: 130, text: "hi" })).body.why, "customer_writing");
+  const back = (hours: number) => query("UPDATE messages SET created_at = now() - make_interval(hours => $2) WHERE tenant_id=$1 AND conversation_id=130 AND role='customer'", [tenant.id, hours]);
+  await back(1);
+  calls.length = 0;
+  const reminder = { id: "appt-1", conversation_id: 130, flow: "reminder", vars: { time: "3 pm" }, channel: "Channel::Whatsapp" };
+  assert.deepEqual((await post(reminder)).body, { result: "sent" });
+  assert.deepEqual((await post(reminder)).body, { result: "duplicate" });
+  const sent = calls.filter((c) => c.url.endsWith("/messages"));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.content, /3 pm/);
+  assert.equal(sent[0].body.content_attributes.items.length, 2);
+  await handleEvent(tenant, wa(130, "1"));
+  assert.equal(calls.filter((c) => c.url.endsWith("/messages")).at(-1)!.body.content, "Noted: Yes for 3 pm.");
+  // Past 24 hours WhatsApp takes only a template.
+  await back(30);
+  assert.equal((await post({ id: "b", conversation_id: 130, text: "hi" })).body.why, "window_closed");
+  assert.deepEqual((await post({ id: "b", conversation_id: 130, text: "hi", template: { name: "reminder", language: "en" } })).body, { result: "sent", template: true });
+  assert.equal(calls.at(-1)!.body.template_params.name, "reminder");
+  await handleEvent(tenant, { event: "conversation_status_changed", status: "open", conversation: { id: 130, status: "open" } });
+  assert.equal((await post({ id: "c", conversation_id: 130, text: "hi", window_hours: 48 })).body.why, "human_handling");
+  assert.equal((await post({ id: "c", conversation_id: 130, text: "hi", window_hours: 48, when_human: "send" })).body.result, "sent");
+  await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='reminder'", [tenant.id]);
+});
+
 test("the loop guard hands off a conversation that keeps bouncing", async () => {
   await updateSettings(slug, { max_bot_turns: 2 });
   await refresh();

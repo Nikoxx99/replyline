@@ -30,6 +30,20 @@
         "minLength": 1
       }
     },
+    "triggers": {
+      "description": "regular expressions that start this flow when any part of the message matches, before anything else (lowercase, no accents), e.g. [\"chest pain\", \"can(no|'?)t breathe\"]",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "trigger_with_human": {
+      "description": "triggers also work while a person has the conversation (at most once every 30 minutes)",
+      "type": "boolean"
+    },
     "nodes": {
       "type": "object",
       "propertyNames": {
@@ -51,8 +65,8 @@
                 "maxLength": 4096
               },
               "next": {
-                "description": "node to run next; none ends the flow",
                 "type": "string",
+                "description": "node to run next; none ends the flow",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$"
               }
             },
@@ -108,9 +122,9 @@
                 }
               },
               "buttons": {
+                "type": "string",
                 "default": "auto",
                 "description": "auto: buttons where the channel shows them (WhatsApp, web widget, Telegram) and a numbered list elsewhere",
-                "type": "string",
                 "enum": [
                   "auto",
                   "always",
@@ -118,9 +132,9 @@
                 ]
               },
               "fallback": {
+                "type": "string",
                 "default": "retry",
                 "description": "when the reply matches no option. retry: ask again. agent: the AI agent answers it and the menu stays. classify: the AI picks the option",
-                "type": "string",
                 "enum": [
                   "retry",
                   "agent",
@@ -138,9 +152,18 @@
                 "maximum": 10
               },
               "on_fail": {
-                "description": "node after max_retries; by default the conversation goes to a human",
                 "type": "string",
+                "description": "node after max_retries; by default the conversation goes to a human",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "tools": {
+                "description": "with fallback agent, names of the only tools the AI agent may use for the side question",
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{1,47}$"
+                }
               }
             },
             "required": [
@@ -212,8 +235,8 @@
                 "pattern": "^[A-Za-z0-9_-]{1,64}$"
               },
               "save_to_attribute": {
-                "description": "also saves it as a conversation custom attribute",
                 "type": "string",
+                "description": "also saves it as a conversation custom attribute",
                 "pattern": "^[a-z_][a-z0-9_]{0,47}$"
               },
               "next": {
@@ -414,14 +437,23 @@
                 "const": "agent"
               },
               "text": {
-                "description": "sent before the AI agent takes over",
                 "type": "string",
+                "description": "sent before the AI agent takes over",
                 "maxLength": 4096
               },
               "instructions": {
-                "description": "extra instructions for the AI agent in this conversation",
                 "type": "string",
+                "description": "extra instructions for the AI agent in this conversation",
                 "maxLength": 4096
+              },
+              "tools": {
+                "description": "names of the only tools the AI agent may use here; by default all of them",
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{1,47}$"
+                }
               }
             },
             "required": [
@@ -437,13 +469,13 @@
                 "const": "handoff"
               },
               "text": {
-                "description": "for the customer; by default the tenant's handoff message",
                 "type": "string",
+                "description": "for the customer; by default the tenant's handoff message",
                 "maxLength": 4096
               },
               "category": {
-                "default": "asked_for_human",
                 "type": "string",
+                "default": "asked_for_human",
                 "enum": [
                   "no_info",
                   "asked_for_human",
@@ -458,8 +490,8 @@
                 "maxLength": 500
               },
               "note": {
-                "description": "private note for the agents; by default what the flow captured",
                 "type": "string",
+                "description": "private note for the agents; by default what the flow captured",
                 "maxLength": 4096
               },
               "team_id": {

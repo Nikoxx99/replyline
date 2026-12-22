@@ -4,36 +4,52 @@ try { process.loadEnvFile(); } catch {}
 const env = (key: string, fallback = "") => process.env[key] ?? fallback;
 const num = (key: string, fallback: number) => Number(process.env[key] ?? fallback);
 
+/** Models used when the environment names none. Cloudflare's run on the daily free allowance of Workers AI. */
+const DEFAULTS: Record<string, { llm?: string; image?: string; embedding?: string; dim?: number; transcription?: string }> = {
+  openai: { llm: "gpt-6-luna", embedding: "text-embedding-3-small", dim: 1536, transcription: "gpt-transcribe" },
+  cloudflare: { llm: "@cf/openai/gpt-oss-120b", image: "@cf/google/gemma-4-26b-a4b-it", embedding: "@cf/baai/bge-m3", dim: 1024, transcription: "@cf/openai/whisper-large-v3-turbo" },
+};
+const llmProvider = env("LLM_PROVIDER", "openai");
+const embeddingProvider = env("EMBEDDING_PROVIDER", "openai");
+const transcriptionProvider = env("TRANSCRIPTION_PROVIDER", "openai");
+
 export const config = {
   databaseUrl: env("DATABASE_URL", "postgres://replyline:replyline@localhost:5432/replyline"),
   port: num("PORT", 3000),
-  /** openai | anthropic | fake (fake runs tests without API keys) */
-  llmProvider: env("LLM_PROVIDER", "openai"),
-  llmModel: env("LLM_MODEL", "gpt-5-mini"),
-  /** openai | fake. Anthropic has no embeddings API, so use OpenAI or a compatible server. */
-  embeddingProvider: env("EMBEDDING_PROVIDER", "openai"),
-  embeddingModel: env("EMBEDDING_MODEL", "text-embedding-3-small"),
-  embeddingDim: num("EMBEDDING_DIM", 1536),
+  /** openai | anthropic | cloudflare | fake (fake runs tests without API keys) */
+  llmProvider,
+  llmModel: process.env.LLM_MODEL || (DEFAULTS[llmProvider]?.llm ?? ""),
+  /** none | low | medium | high..., as the model names them. Empty = the model's own default. */
+  reasoningEffort: process.env.LLM_REASONING_EFFORT ?? (DEFAULTS[llmProvider] && !process.env.LLM_MODEL ? "low" : ""),
+  /** openai | cloudflare | fake. Anthropic has no embeddings API, so use another provider or a compatible server. */
+  embeddingProvider,
+  embeddingModel: process.env.EMBEDDING_MODEL || (DEFAULTS[embeddingProvider]?.embedding ?? ""),
+  embeddingDim: num("EMBEDDING_DIM", DEFAULTS[embeddingProvider]?.dim ?? 1536),
   /** To use an OpenAI-compatible server (Ollama, vLLM, LiteLLM...). */
   openaiBaseUrl: process.env.OPENAI_BASE_URL,
+  /** Cloudflare Workers AI account; its token is read from CLOUDFLARE_API_TOKEN. */
+  cloudflareAccountId: env("CLOUDFLARE_ACCOUNT_ID"),
+  cloudflareApiUrl: env("CLOUDFLARE_API_URL", "https://api.cloudflare.com/client/v4"),
   defaultTenant: process.env.REPLYLINE_TENANT,
   topK: num("RAG_TOP_K", 5),
   historyMessages: num("HISTORY_MESSAGES", 12),
   learnOnResolve: env("LEARN_ON_RESOLVE", "true") === "true",
   /** Seconds to wait for the customer to finish typing before replying. 0 = reply to every message. */
   burstSeconds: num("BURST_SECONDS", 4),
-  /** Voice notes: openai | fake | off */
-  transcriptionProvider: env("TRANSCRIPTION_PROVIDER", "openai"),
-  transcriptionModel: env("TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe"),
-  /** Describe customer images with the answering model (it must accept images). */
+  /** Voice notes: openai | cloudflare | fake | off */
+  transcriptionProvider,
+  transcriptionModel: process.env.TRANSCRIPTION_MODEL || (DEFAULTS[transcriptionProvider]?.transcription ?? ""),
+  /** Describe customer images with IMAGE_MODEL, or with the answering model when it is empty (it must accept images). */
   images: env("IMAGES", "true") === "true",
+  imageModel: process.env.IMAGE_MODEL || (process.env.LLM_MODEL ? "" : DEFAULTS[llmProvider]?.image ?? ""),
   mediaMaxMb: num("MEDIA_MAX_MB", 20),
   /** Agent tools: timeout per call and maximum steps per answer. */
   toolTimeoutMs: num("TOOL_TIMEOUT_MS", 8000),
   maxToolSteps: num("MAX_TOOL_STEPS", 4),
-  /** A model call that takes longer is aborted (the turn retries); and a cap on each answer's length and cost. */
+  /** A model call that takes longer is aborted (the turn retries); and a cap on each answer's length and cost.
+   *  Reasoning counts towards the cap, so a low one can leave no room for the answer itself. */
   llmTimeoutMs: num("LLM_TIMEOUT_MS", 45000),
-  maxOutputTokens: num("MAX_OUTPUT_TOKENS", 1024),
+  maxOutputTokens: num("MAX_OUTPUT_TOKENS", 8192),
   /** USD per million tokens, to turn usage into money for budgets (a tenant's budget can override them). */
   llmPriceInput: num("LLM_PRICE_INPUT", 0),
   llmPriceOutput: num("LLM_PRICE_OUTPUT", 0),

@@ -11,6 +11,7 @@ import { createTenant, getTenant, rotateApiKey, updateSettings, type Tenant } fr
 import { addDocument, search, updateDocument } from "../src/core/knowledge.js";
 import { answer } from "../src/core/agent.js";
 import { messageText } from "../src/core/media.js";
+import { checkModels, isModelOutage, isModelRefusal, transcribe } from "../src/core/llm.js";
 import { ChatwootClient } from "../src/channels/chatwoot.js";
 import { addTool, deleteTool, getTool, runTool } from "../src/core/tools.js";
 import { checkFlow, extract, saveFlow } from "../src/core/flows.js";
@@ -761,4 +762,69 @@ test("a message that arrives while a saved answer waits for its retry gets its o
   await drain(2);
   assert.equal(await unanswered(91), 0, "the second message was dropped with the first turn");
   assert.ok(world.replies(91).some((r) => /Mexico/.test(r)));
+});
+
+const NO_CREDIT = { status: 429, json: { error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", code: "insufficient_quota", param: null } } };
+
+test("a provider that refuses the account hands the conversation to a person on the first attempt", async () => {
+  Object.assign(config, { llmProvider: "openai", openaiBaseUrl: `${world.base}/openai` });
+  const refusals = [
+    NO_CREDIT,
+    { status: 401, json: { error: { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key", param: null } } },
+    { status: 404, json: { error: { message: "The model has been shut down", type: "invalid_request_error", code: "model_not_found", param: null } } },
+  ];
+  for (const [i, refusal] of refusals.entries()) {
+    const conv = 900 + i;
+    world.state.rule = (c) => c.action === "responses" ? refusal : undefined;
+    const out = await handleEvent(tenant, incoming(conv, "do you ship to Canada?"));
+    assert.deepEqual([out.action, out.retry], ["failed", false]);
+    assert.deepEqual(world.statuses(conv), ["open"]);
+    assert.equal(world.replies(conv).length, 1);
+    assert.ok(world.calls.some((c) => c.action === "responses"));
+    assert.match(world.notes(conv)[0].body.content, /AI provider refused the request/);
+  }
+});
+
+test("reasoning effort and the output cap reach the model, and an answer cut short is reported as such", async () => {
+  Object.assign(config, { llmProvider: "openai", openaiBaseUrl: `${world.base}/openai`, reasoningEffort: "low" });
+  world.state.rule = (c) => c.action === "responses" ? { json: {
+    id: "r1", object: "response", created_at: 1, model: "m", status: "incomplete", incomplete_details: { reason: "max_output_tokens" },
+    output: [{ type: "reasoning", id: "rs1", summary: [] }], usage: { input_tokens: 1, output_tokens: 1 },
+  } } : undefined;
+  const reply = await answer(tenant, [], "do you ship to Canada?");
+  const { body } = world.calls.find((c) => c.action === "responses")!;
+  assert.equal(body.reasoning.effort, "low");
+  assert.equal(body.max_output_tokens, config.maxOutputTokens);
+  assert.ok(reply.kind === "handoff" && /MAX_OUTPUT_TOKENS/.test(reply.reason));
+});
+
+test("Cloudflare answers, embeds and transcribes, and its used-up allowance is not taken for an outage", async () => {
+  process.env.CLOUDFLARE_API_TOKEN = "cf-token";
+  Object.assign(config, {
+    llmProvider: "cloudflare", embeddingProvider: "cloudflare", transcriptionProvider: "cloudflare", reasoningEffort: "",
+    cloudflareAccountId: "acc", cloudflareApiUrl: `${world.base}/cf`, llmModel: "@cf/chat", embeddingModel: "@cf/embed", imageModel: "@cf/eyes", transcriptionModel: "@cf/voice",
+  });
+  world.state.rule = (c) => {
+    if (c.url === "/cf/accounts/acc/ai/v1/chat/completions") return { json: {
+      id: "c1", object: "chat.completion", created: 1, model: "m", usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Yes, in 8 days" } }],
+    } };
+    if (c.url === "/cf/accounts/acc/ai/v1/embeddings") return { json: {
+      object: "list", model: "m", usage: { prompt_tokens: 1, total_tokens: 1 },
+      data: [{ object: "embedding", index: 0, embedding: Array(config.embeddingDim).fill(0.1) }],
+    } };
+    if (c.url === "/cf/accounts/acc/ai/run/@cf/voice") return { json: { success: true, errors: [], result: { text: " hola " } } };
+  };
+  assert.deepEqual((await checkModels()).map((c) => [c.setting, c.error]), [["LLM_MODEL", undefined], ["IMAGE_MODEL", undefined], ["EMBEDDING_MODEL", undefined], ["TRANSCRIPTION_MODEL", undefined]]);
+  assert.equal((await answer(tenant, [], "do you ship to Canada?")).text, "Yes, in 8 days");
+  assert.equal(await transcribe(new TextEncoder().encode("ogg")), "hola");
+  const voice = world.calls.filter((c) => c.url.includes("/ai/run/")).at(-1)!;
+  assert.equal(Buffer.from(voice.body.audio, "base64").toString(), "ogg");
+
+  const usedUp = { status: 429, json: { success: false, errors: [{ code: 3036, message: "you have used up your daily free allocation of 10,000 neurons" }] } };
+  world.state.rule = (c) => c.url.startsWith("/cf/") ? usedUp : undefined;
+  for (const { error } of await checkModels()) assert.ok(isModelRefusal(error) && !isModelOutage(error));
+  world.state.rule = (c) => c.url.startsWith("/cf/") ? { status: 429, json: { errors: [{ code: 3040, message: "Capacity temporarily exceeded, please try again." }] } } : undefined;
+  const busy = await transcribe(new Uint8Array(1)).catch((e) => e);
+  assert.ok(isModelOutage(busy) && !isModelRefusal(busy));
 });

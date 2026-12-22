@@ -184,12 +184,12 @@ A flow is a JSON graph of nodes. The engine walks it with each customer message,
 | Node | What it does |
 |---|---|
 | `message` | Sends text, then goes to `next` (none ends the flow) |
-| `menu` | Shows options and waits. Accepts the number, the label, a button tap or a `match` word. `fallback`: `retry` (ask again), `agent` (the AI answers the side question and the menu stays) or `classify` (the AI picks the option) |
+| `menu` | Shows options and waits. Accepts the number, the label, a button tap or a `match` word. `fallback`: `retry` (ask again), `agent` (the AI answers the side question and the menu stays; `tools` limits what it may call) or `classify` (the AI picks the option) |
 | `ask` | Asks and stores the answer in `vars.<var>`. `validate`: `text`, `number`, `email`, `phone` or `{ "pattern": "..." }`; pulls the value out of a sentence ("it's 4521" → `4521`). `save_to_attribute` copies it to the Chatwoot conversation |
 | `tool` | Calls one of the tenant's tools with `{{templates}}`; the JSON reply is in `vars.<var>`; `on_error` on failures |
 | `branch` | Goes to the first case that matches (`equals`, `contains`, `matches`, `exists`), or `else` |
 | `action` | Changes the conversation: labels, custom attributes, team or agent, priority, status |
-| `agent` | Hands the conversation to the AI agent, with optional extra `instructions` |
+| `agent` | Hands the conversation to the AI agent, with optional extra `instructions` and only the `tools` it needs there (a shorter prompt costs less) |
 | `handoff` | Hands it to a person: customer message, private note with what the flow captured, team, labels, priority |
 | `end` | Says goodbye and ends the flow; the next message starts over |
 
@@ -197,6 +197,7 @@ Templates: `{{contact.name}}`, `{{contact.email}}`, `{{contact.phone}}`, `{{vars
 
 - **Buttons.** On WhatsApp, the web widget, Telegram and Messenger, menus go out as native buttons or lists (Chatwoot `input_select`); the numbered list stays in the text for every other channel. WhatsApp cuts button titles at 20 characters, and `flow validate` warns about it.
 - **Which flow answers.** A message that matches a flow's `keywords` starts it; otherwise an active flow continues; otherwise the tenant's entry flow (`flow entry <id>`) starts; otherwise the AI agent answers. Without an entry flow, nothing changes for existing tenants. A flow left idle for `FLOW_TIMEOUT_MINUTES` (a day by default) starts over.
+- **Triggers.** `triggers` are regular expressions that start a flow when any part of a message matches, in the middle of anything else, voice notes included: use them for what cannot wait, such as an emergency. With `"trigger_with_human": true` they also answer while a person has the conversation.
 - **Without an AI model.** Flows never need one unless they use `agent` nodes or the `agent`/`classify` fallbacks, so a pure menu bot runs with no API key at all.
 
 Write and check flows from the terminal, or let an AI assistant do it:
@@ -226,12 +227,30 @@ Any app can use the same flows, agent, tools and handoffs. Each tenant has one k
 
 The response carries `replies` (with `options` for menus), `status` (`bot`, `human` or `resolved`), `handoff` (category, reason and the note for your team) and `actions` (labels, team, priority, attributes) for your app to apply. While the status is `human`, messages are stored but not answered. `POST /v1/tenants/<slug>/conversations/<id>/status` with `{"status": "bot" | "human" | "resolved"}` gives the conversation back to the bot or closes it (resolving proposes FAQs). A `503` means the message is stored but could not be answered yet: send it again with the same `message.id`.
 
+### Messages the business starts
+
+`POST /v1/tenants/<slug>/outbound` sends a reminder or a notice in a Chatwoot conversation the customer already started, with the same key:
+
+```json
+{ "id": "appointment-4521-24h", "conversation_id": 87, "flow": "appointment_reminder", "vars": { "time": "3:00 pm" }, "channel": "Channel::Whatsapp" }
+```
+
+| Field | |
+|---|---|
+| `id` | Your id for the message: the same one is never sent twice |
+| `text` or `flow` | Plain text, or a flow that starts with `vars` and continues with the customer's reply |
+| `template` | WhatsApp template (`name`, `language`, `category`, `params`) sent when the 24-hour window is closed |
+| `when_human` | `skip` (default) stays out while a person has the conversation; `send` writes anyway |
+
+The response is `sent`, `duplicate` or `skipped`, with `why`: `customer_writing`, `human_handling` or `window_closed`. A skipped message can be tried again with the same `id`. The AI agent sees what was sent, so "yes, eggs" after "Did you have breakfast?" makes sense to it.
+
 ## Chatwoot
 
 - **Statuses.** The bot handles **Pending** conversations and moves them to **Open** on handoff.
 - **A person takes over.** When an agent replies in a Pending conversation (also from the WhatsApp phone app), Replyline moves it to Open and drops whatever it was about to say. Automation rules and campaigns do not count as people. Turn it off with `tenant edit <slug> --no-human-takeover`.
 - **Handoff routing.** `tenant edit <slug> --handoff-team 3 --handoff-labels bot-handoff --handoff-priority high` applies to every handoff; a flow's `handoff` node can override them.
 - **Where the bot answers.** `--inboxes 1,4` limits it to some inboxes; `--skip-labels vip,legal` keeps it out of conversations with those labels.
+- **Pilot.** `--only-contacts +15550102030,+15550102031` makes the bot answer those numbers only. Nothing is stored about anyone else, and their new conversations go straight to **Open**, as if there were no bot. `--only-contacts all` ends the pilot. Set it before `chatwoot connect`.
 - **Loop guard.** After `--max-bot-turns` replies in 10 minutes in one conversation (15 by default), usually another bot or an auto-reply on the other side, it hands off.
 - **Signed webhooks.** On Chatwoot 4.13+ every webhook carries `X-Chatwoot-Signature`; with the secret stored by `chatwoot connect`, Replyline rejects unsigned, forged or replayed calls. The secret in the URL protects older versions.
 - **What a bot token can do.** Chatwoot lets bot tokens send messages, change status, priority, assignments, labels (4.15+) and custom attributes; it never lets them update contacts or list messages. Flows store what they capture on the conversation's custom attributes for that reason.
@@ -242,7 +261,7 @@ The response carries `replies` (with `options` for menus), `status` (`bot`, `hum
 - **Webhook delivery.** Replyline stores the message, attachments and turn before returning 200. Chatwoot retries only HTTP 429 and 500, three times, three seconds apart. It does not retry a 502, 503, timeout or connection refusal. On failure it normally opens a Pending conversation for a person unless the account enables `keep_pending_on_bot_failure`.
 - **Turns survive crashes and deploys.** The instance that received the message answers it right away; a worker in every instance picks up turns left behind, with a lease that is renewed while the turn runs, so no two instances answer the same turn. On SIGTERM, `serve` turns `/ready` to 503, finishes the turns and HTTP API requests in progress (up to `SHUTDOWN_GRACE_SECONDS`, 50 by default) and gives back what it still holds; set your orchestrator's grace period a bit longer (the bundled `docker-compose.yml` uses 70 seconds).
 - **Retries never repeat what was done.** A turn saves its answer as a plan before sending anything, and its progress after each message. A retry continues the plan where it stopped: it does not ask the model again, does not repeat a tool call that changes data (POST tools also get an `Idempotency-Key` header that stays the same across retries), and does not resend a message that Chatwoot confirmed (every bot message carries `content_attributes.replyline`, and Chatwoot reports it back to the bot).
-- **Retries, then a person.** A failed turn is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why. A model provider that is down or rate limited is waited out for 10 minutes before attempts count. If Chatwoot itself is down, the handoff keeps trying, for up to a day, until a person has the conversation.
+- **Retries, then a person.** A failed turn is retried after 5 and 30 seconds; after `TURN_MAX_ATTEMPTS` (3) the conversation goes to a person with a private note explaining why. A model provider that is down or rate limited is waited out for 10 minutes before attempts count. One that refuses the account (no credit, a bad key, a retired model) sends the conversation to a person at once. If Chatwoot itself is down, the handoff keeps trying, for up to a day, until a person has the conversation.
 - **Takeovers hold.** When a person replies, Replyline remembers it: a late or repeated webhook of an older customer message, or a move to Open that Chatwoot failed, does not wake the bot. Moving the conversation back to Pending gives it back to the bot; after 30 minutes without a person's reply, a conversation still in Pending goes back to the bot too.
 - **Monitoring.** `GET /ready` returns the queue: pending turns, turns running, turns retrying after an error, the age of the oldest one and the worker's last poll.
 - **Scales out.** Run as many instances as you need against the same Postgres: bursts, turns and migrations coordinate through it.
@@ -280,8 +299,8 @@ replyline config schema -o replyline.schema.json                # JSON Schema fo
 ## What it does with each message
 
 - **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message.
-- **Voice notes.** They are transcribed (OpenAI `gpt-4o-mini-transcribe` by default) and treated as text: `[Voice note] ...`.
-- **Images.** The answering model describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
+- **Voice notes.** They are transcribed (OpenAI `gpt-transcribe` by default, or Whisper on Cloudflare) and treated as text: `[Voice note] ...`.
+- **Images.** The answering model (or `IMAGE_MODEL`) describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
 - **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
 - **Handoff** with a category: `no_info`, `asked_for_human`, `complaint`, `payment`, `upset` or `other`. The private note in Chatwoot shows the category and the reason. The customer gets the tenant's `--handoff-message` if it has one; otherwise the model writes a short message in the customer's language.
 
@@ -370,7 +389,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
 | `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
 | `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
-| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
+| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--only-contacts`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
 | `tenant api-key <slug>` | Creates the key for the HTTP API channel |
 | `chatwoot connect <slug> --url --account [--inboxes] [--base-url] [--allow-local]` | Creates or updates the bot in Chatwoot, assigns the chosen inboxes and stores its token and signing secret |
 | `chatwoot status <slug>` | Which inboxes have the bot |
@@ -417,10 +436,30 @@ Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is
 
 - **OpenAI** for answers, embeddings and voice notes (default).
 - **Anthropic** for answers (`LLM_PROVIDER=anthropic`), with OpenAI embeddings and transcription.
+- **Cloudflare Workers AI** for answers, embeddings and voice notes, with a free daily allowance: see below.
 - **Local models** (Ollama, vLLM, LiteLLM) through `OPENAI_BASE_URL`.
 - **fake**: no keys, for tests. A deterministic model that goes through the same path as the real ones, tools included.
 
-`EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-5-mini` and the Claude models do); otherwise set `IMAGES=false`.
+`EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-6-luna` and the Claude models do); otherwise name one that does in `IMAGE_MODEL`, or set `IMAGES=false`.
+
+`LLM_REASONING_EFFORT` sets how much the model thinks before answering, in the model's own terms (`none`, `low`, `medium`...). Reasoning is billed as output and counts towards `MAX_OUTPUT_TOKENS`, so keep the cap well above the length of an answer.
+
+`replyline doctor` makes one small real call to each configured model, so it also catches a key without credit and a model the provider has retired.
+
+### Run it on Cloudflare's free allowance
+
+Workers AI gives every account 10,000 neurons a day at no charge. Create an API token with the Workers AI permission and set:
+
+```bash
+LLM_PROVIDER=cloudflare
+EMBEDDING_PROVIDER=cloudflare
+TRANSCRIPTION_PROVIDER=cloudflare
+CLOUDFLARE_ACCOUNT_ID=...
+CLOUDFLARE_API_TOKEN=...
+EMBEDDING_DIM=1024          # before the first db migrate
+```
+
+The defaults are `@cf/openai/gpt-oss-120b` for answers, `@cf/google/gemma-4-26b-a4b-it` for images, `@cf/baai/bge-m3` for search and `@cf/openai/whisper-large-v3-turbo` for voice notes; leave `LLM_MODEL`, `LLM_REASONING_EFFORT`, `IMAGE_MODEL`, `EMBEDDING_MODEL` and `TRANSCRIPTION_MODEL` out, or name other models from [its catalog](https://developers.cloudflare.com/workers-ai/models/). On the Workers Free plan, calls fail once the day's allowance is used and conversations go to a person until 00:00 UTC. On the Workers Paid plan, usage above the allowance is billed.
 
 ## Performance
 

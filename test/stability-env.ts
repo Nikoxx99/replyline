@@ -17,6 +17,10 @@ const baseUrl = process.env.DATABASE_URL!;
 // Synchronous on purpose: src/core/config.ts reads it as soon as the next import runs.
 process.env.DATABASE_URL = urlFor(schema, baseUrl);
 process.env.OPENAI_API_KEY = "test-key";
+// The tests that talk to a fake provider over HTTP need names; the fake provider has none.
+process.env.LLM_MODEL = "test-chat";
+process.env.EMBEDDING_MODEL = "test-embedding";
+process.env.TRANSCRIPTION_MODEL = "test-voice";
 
 /** Runs SQL outside Replyline's pools. */
 export async function admin<T extends pg.QueryResultRow = any>(sql: string, params: unknown[] = []): Promise<T[]> {

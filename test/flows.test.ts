@@ -150,3 +150,21 @@ test("the handoff mark counts on its own line even after other text", () => {
   assert.deepEqual(parseHandoff("Let me check.\nHANDOFF: [payment] refund"), { category: "payment", reason: "refund" });
   assert.equal(parseHandoff("Sure, shipping costs $8. HANDOFF: not needed"), null);
 });
+
+test("menus and agent nodes can limit the tools of the AI agent", async () => {
+  const input = {
+    id: "limited", start: "m",
+    nodes: {
+      m: { type: "menu", text: "Hi", fallback: "agent", tools: ["check_stock"], options: [{ label: "Ask", next: "ai" }, { label: "Bye", next: "bye" }] },
+      ai: { type: "agent", text: "Go ahead", tools: [] }, bye: { type: "end" },
+    },
+  };
+  assert.match(checkFlow(input, { tools: ["lookup_order"] }).errors.join(), /check_stock/);
+  const flow = checkFlow(input).flow!;
+  const deps = { buttons: false, runTool: async () => "" }, ctx = { conversation: { id: 1 }, contact: {} };
+  const first = await stepFlow(flow, null, "hi", ctx, deps);
+  const side = await stepFlow(flow, first.session, "do you have mugs?", ctx, deps);
+  assert.deepEqual([side.next.kind, side.session?.vars._tools], ["agent", ["check_stock"]]);
+  const agent = await stepFlow(flow, side.session, "1", ctx, deps);
+  assert.deepEqual([agent.session?.mode, agent.session?.vars._tools], ["agent", []]);
+});

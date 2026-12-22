@@ -59,11 +59,12 @@ export function parseHandoff(text: string): { category: HandoffCategory; reason:
   const m0 = text.match(/(^|\n)\s*HANDOFF:/);
   if (!m0) return null;
   const [first, ...rest] = text.slice((m0.index ?? 0) + m0[0].length).trim().split("\n");
-  const m = first.match(/^\[([^\]]+)\]\s*(.*)$/);
+  // Some models leave the brackets out of the category, or keep the template's angle brackets around the reason.
+  const m = first.match(/^\[([^\]]+)\]\s*(.*)$/) ?? first.match(new RegExp(`^(${HANDOFF_CATEGORIES.join("|")})\\b[\\s:-]*(.*)$`, "i"));
   const raw = (m?.[1] ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   const category = (HANDOFF_CATEGORIES as readonly string[]).includes(raw) ? (raw as HandoffCategory) : "other";
   const message = rest.join("\n").trim();
-  return { category, reason: (m ? m[2] : first).trim() || "no reason given", ...(message ? { message } : {}) };
+  return { category, reason: (m ? m[2] : first).trim().replace(/^<(.*)>$/, "$1") || "no reason given", ...(message ? { message } : {}) };
 }
 
 export const answer = (tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> =>
@@ -76,14 +77,15 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
     const [hits, tools] = opts.tools !== undefined
       ? [await search(tenant.id, q), opts.tools]
       : await Promise.all([search(tenant.id, q), listTools(tenant.id, true)]);
-    const { text, tools: trace } = await respond(
+    const { text, tools: trace, cutShort } = await respond(
       buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions),
       [...recent, { role: "user", content: current }],
       toToolSet(tools, opts.tool, opts.run),
     );
     const handoff = parseHandoff(text);
     if (handoff || !text) {
-      const h = handoff ?? { category: "other" as const, reason: "the model returned no answer" };
+      const h = handoff ?? { category: "other" as const, reason: cutShort
+        ? "the model used up MAX_OUTPUT_TOKENS before writing an answer" : "the model returned no answer" };
       // The business's own message wins; otherwise the one the model wrote in the customer's language.
       return {
         kind: "handoff", category: h.category, reason: h.reason, sources: hits, tools: trace,

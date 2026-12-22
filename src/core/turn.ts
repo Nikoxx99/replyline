@@ -1,5 +1,5 @@
 // One turn of a conversation: the customer wrote (maybe several messages); decide who answers and deliver it.
-// Order: a flow keyword, an active flow, the tenant's entry flow, and otherwise the AI agent.
+// Order: a flow trigger, a flow keyword, an active flow, the tenant's entry flow, and otherwise the AI agent.
 // Everything goes out through a Channel, so Chatwoot is one implementation and tests or the CLI are others.
 //
 // A turn has two halves. Thinking reads the burst and produces a plan: the messages, the Chatwoot changes, the
@@ -13,11 +13,12 @@ import {
   clean, commitTurn, logEvent, pendingMedia, redact, setMessageText, withConversationLock, withConversationTurn,
   type BurstMessage, type Turn, type TurnCommit,
 } from "./conversations.js";
+import { isModelRefusal } from "./llm.js";
 import { messageText } from "./media.js";
 import { runTool, toolFromRow, type AgentTool, type ToolContext } from "./tools.js";
 import { config } from "./config.js";
 import {
-  channelHasButtons, describeVars, extract, isKeyword, matchOption, stepFlow,
+  channelHasButtons, describeVars, extract, isKeyword, isTriggered, matchOption, stepFlow,
   type Flow, type FlowContext, type FlowEffect, type Session,
 } from "./flows.js";
 import type { Tenant } from "./tenants.js";
@@ -25,11 +26,18 @@ import { BudgetExceededError, withTenant } from "./budget.js";
 import { forgetClaim, loadState, saveState, type Delivery, type TurnContext, type TurnJob, type TurnPlan } from "./jobs.js";
 import type { SelectItem, Priority } from "../channels/chatwoot.js";
 
+export type MessageTemplate = { name: string; language: string; category?: string; params?: Record<string, unknown> };
+export type ConversationState = { status?: string; can_reply?: boolean };
+
 export interface Channel {
   /** `ref` identifies the message in its plan; channels that report the bot's own messages back return it (receipts). */
   sendMessage(conversationId: number, content: string, items?: SelectItem[], ref?: string): Promise<unknown>;
   sendPrivateNote(conversationId: number, content: string): Promise<unknown>;
   setStatus(conversationId: number, status: "open" | "pending" | "resolved" | "snoozed"): Promise<unknown>;
+  /** A pre-approved message (a WhatsApp template), for when the channel no longer takes free text. */
+  sendTemplate?(conversationId: number, content: string, template: MessageTemplate): Promise<unknown>;
+  /** The conversation as the channel sees it now; undefined when it cannot tell. */
+  state?(conversationId: number): Promise<ConversationState | undefined>;
   typing?(conversationId: number, on: boolean): Promise<unknown>;
   updateLabels?(conversationId: number, add: string[], remove: string[], current?: string[]): Promise<unknown>;
   assign?(conversationId: number, to: { team_id?: number; assignee_id?: number }): Promise<unknown>;
@@ -77,7 +85,7 @@ const tenantHandoffText = (tenant: Tenant) => tenant.settings?.handoff_message a
  * Applies Chatwoot changes on top of the labels and attributes the webhook carried.
  * They are best effort: a wrong team id or an old Chatwoot must not stop the customer's reply.
  */
-async function applyEffects(tenant: Tenant, channel: Channel, conversationId: number, ctx: TurnContext, effects: FlowEffect[]) {
+export async function applyEffects(tenant: Tenant, channel: Channel, conversationId: number, ctx: TurnContext, effects: FlowEffect[]) {
   for (const e of effects) {
     try {
       if (e.type === "labels") {
@@ -115,7 +123,8 @@ function handoffDeliveries(tenant: Tenant, h: { text: string; note: string; rout
 }
 
 /** Picks the flow that owns this turn, if any. */
-function pickFlow(tenant: Tenant, flows: Flow[], session: Session | null, lastMessage: string) {
+function pickFlow(tenant: Tenant, flows: Flow[], session: Session | null, lastMessage: string, triggered?: Flow) {
+  if (triggered) return { flow: triggered, session: null };
   if (!flows.length) return { flow: undefined, session: null as Session | null };
   if (session?.updated_at && Date.now() - new Date(session.updated_at).getTime() > config.flowTimeoutMinutes * 60_000) session = null;
   const byKeyword = flows.find((f) => isKeyword(f, lastMessage));
@@ -147,7 +156,7 @@ const stableJson = (v: unknown) => JSON.stringify(v, (_, x) =>
  * Runs the tenant's tools for a durable turn. A call that changes data (POST) is made once per turn: its result is
  * saved, a retry reuses it, and the business's API gets an Idempotency-Key that stays the same across retries (R14).
  */
-function toolRunner(job: TurnJob | undefined, toolCtx: ToolContext) {
+export function toolRunner(job: TurnJob | undefined, toolCtx: ToolContext) {
   return async (t: AgentTool, input: Record<string, unknown>): Promise<string> => {
     if (t.method !== "POST" || !job) return runTool(t, input, toolCtx);
     const key = createHash("sha256").update(`${t.name}\n${stableJson(input)}`).digest("base64url").slice(0, 22);
@@ -195,8 +204,11 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
     });
   };
 
+  const triggered = flows.find((f) => (!ctx.only_triggers || f.trigger_with_human) && isTriggered(f, question));
+  if (ctx.only_triggers && !triggered) return plan({ commit: {}, result: { action: "cancelled", why: "a person took the conversation" } });
+
   // A conversation that keeps bouncing between bots goes to a person instead of burning tokens.
-  if (botTurns >= maxBotTurns(tenant)) {
+  if (!triggered && botTurns >= maxBotTurns(tenant)) {
     const reason = `more than ${maxBotTurns(tenant)} bot replies in 10 minutes (an automated sender?)`;
     return handoff({
       text: tenantHandoffText(tenant) ?? DEFAULT_HANDOFF_MESSAGE, note: `Replyline stepped aside: ${reason}.`,
@@ -208,9 +220,10 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
   const run = toolRunner(opts.job, toolContext(conversationId, ctx));
 
   // ---- flows ----
-  const { flow, session } = pickFlow(tenant, flows, rawSession, burst.at(-1)!.content);
+  const { flow, session } = pickFlow(tenant, flows, rawSession, burst.at(-1)!.content, triggered);
   let agentQuestion = question;
   let agentInstructions: string | undefined;
+  let agentTools = rawTools;
   /** The session to store after the agent answers: a flow's, or the agent-mode one, refreshed so it does not expire mid-chat (R31). */
   let agentSession: Session | null | undefined;
 
@@ -253,11 +266,14 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
     agentSession = session;
   }
 
+  const only = (agentSession ?? undefined)?.vars?._tools;
+  if (Array.isArray(only)) agentTools = rawTools.filter((t) => only.includes(t.name));
+
   // ---- AI agent ----
   let reply: Awaited<ReturnType<typeof answer>>;
   try {
     reply = await answer(tenant, history, agentQuestion, {
-      instructions: agentInstructions, tool: toolContext(conversationId, ctx), tools: rawTools.map(toolFromRow), run,
+      instructions: agentInstructions, tool: toolContext(conversationId, ctx), tools: agentTools.map(toolFromRow), run,
     });
   } catch (e) {
     if (!(e instanceof BudgetExceededError)) throw e;
@@ -391,7 +407,9 @@ export async function giveUp(tenant: Tenant, conversationId: number, ctx: TurnCo
   const plan: Plan = {
     id: randomUUID(), handoff: true, fallback: true, version: job?.version,
     deliveries: handoffDeliveries(tenant, {
-      text, note: `Replyline could not answer after ${config.turnMaxAttempts} attempts and handed the conversation over. Last error: ${message}`,
+      text, note: isModelRefusal(error)
+        ? `The AI provider refused the request, so the bot cannot answer until its credit, key or model is fixed (replyline doctor). Error: ${message}`
+        : `Replyline could not answer after ${config.turnMaxAttempts} attempts and handed the conversation over. Last error: ${message}`,
     }, true),
     // Every unanswered message: the person reads them all.
     commit: { botReply: [...delivered, text].join("\n\n"), session: null, event: { kind: "handoff", detail: { category: "other", reason, error: message } } },

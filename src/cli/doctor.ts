@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../core/config.js";
 import { query } from "../core/db.js";
+import { checkModels, isModelOutage, isModelRefusal } from "../core/llm.js";
 import { currentPrivateKey, hasKey } from "../core/secrets.js";
 import { getTenant } from "../core/tenants.js";
 import { botInboxes, checkPublicUrl } from "./chatwoot.js";
@@ -46,20 +47,29 @@ export async function doctor(json: boolean) {
 
   const required = new Set<string>();
   for (const [name, provider, options] of [
-    ["LLM_PROVIDER", config.llmProvider, ["openai", "anthropic", "fake"]],
-    ["EMBEDDING_PROVIDER", config.embeddingProvider, ["openai", "fake"]],
-    ["TRANSCRIPTION_PROVIDER", config.transcriptionProvider, ["openai", "fake", "off"]],
+    ["LLM_PROVIDER", config.llmProvider, ["openai", "anthropic", "cloudflare", "fake"]],
+    ["EMBEDDING_PROVIDER", config.embeddingProvider, ["openai", "cloudflare", "fake"]],
+    ["TRANSCRIPTION_PROVIDER", config.transcriptionProvider, ["openai", "cloudflare", "fake", "off"]],
   ] as const) {
     if (!options.some((option) => option === provider)) {
       check(name, "Unknown provider.", `Set ${name} in .env to one of: ${options.join(", ")}.`);
     } else {
       check(name, provider);
       if (provider === "openai" || provider === "anthropic") required.add(`${provider.toUpperCase()}_API_KEY`);
+      if (provider === "cloudflare") for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]) required.add(key);
     }
   }
+  let ready = true;
   for (const name of required) {
     const present = Boolean(process.env[name]?.trim());
     check(name, present ? "Configured." : "Missing model key.", present ? "" : `Set ${name} in .env for the configured provider.`);
+    ready &&= present;
+  }
+  if (ready) for (const { setting, model, error } of await checkModels()) {
+    check(setting, error ? `${model}: ${cliError(error)}` : `${model} answered.`, !error ? ""
+      : isModelRefusal(error) ? `Check the credit, the key's permissions and that ${setting} still exists at the provider.`
+      : isModelOutage(error) ? "The provider is busy or down. Run replyline doctor again in a few minutes."
+      : `Check ${setting} and its settings in .env.`);
   }
 
   const connected = tenants.filter((t) => t.chatwoot);

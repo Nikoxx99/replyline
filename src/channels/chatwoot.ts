@@ -3,6 +3,7 @@
 // - ChatwootAdmin uses a person's access token, once, to connect Replyline to an account (bot, inboxes, webhook).
 // WhatsApp, Instagram, Messenger and the other channels arrive here already unified by Chatwoot.
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ConversationState, MessageTemplate } from "../core/turn.js";
 import type { Tenant } from "../core/tenants.js";
 
 export class ChatwootError extends Error {
@@ -75,6 +76,25 @@ export class ChatwootClient {
       ...(items?.length ? { content_type: "input_select" } : {}),
       ...(Object.keys(attrs).length ? { content_attributes: attrs } : {}),
     });
+  }
+
+  /** Sends an approved WhatsApp template; `content` is what the agents read in Chatwoot. */
+  sendTemplate(id: number, content: string, t: MessageTemplate) {
+    return this.req("POST", `/conversations/${id}/messages`, {
+      content, message_type: "outgoing", private: false,
+      template_params: { name: t.name, language: t.language, category: t.category ?? "UTILITY", processed_params: t.params ?? {} },
+    });
+  }
+
+  /** Status and whether WhatsApp still takes free text. Older versions do not let bots read conversations. */
+  async state(id: number): Promise<ConversationState | undefined> {
+    try {
+      const c = await this.req("GET", `/conversations/${id}`);
+      return { status: c?.status, can_reply: typeof c?.can_reply === "boolean" ? c.can_reply : undefined };
+    } catch (e) {
+      if (e instanceof ChatwootError && (e.status === 401 || e.status === 403)) return undefined;
+      throw e;
+    }
   }
 
   /** Internal note visible only to human agents. */

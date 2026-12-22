@@ -1,7 +1,7 @@
 // Images and voice notes are turned into text on arrival, so the agent, the history,
 // metrics and learning work exactly as they do with a typed message.
 import { config } from "./config.js";
-import { describeImage, transcribe } from "./llm.js";
+import { describeImage, isModelRefusal, transcribe } from "./llm.js";
 import { readCappedBytes } from "./tools.js";
 
 export type Attachment = { file_type?: string; data_url?: string; extension?: string | null; file_size?: number };
@@ -11,7 +11,7 @@ type MediaOptions = { finalAttempt?: boolean };
 
 function transientFailure(error: unknown): boolean {
   // The AI SDK wraps exhausted retries in RetryError and fetch wraps socket failures in cause.
-  if (!(error instanceof Error)) return false;
+  if (!(error instanceof Error) || isModelRefusal(error)) return false;
   const e = error as Error & { lastError?: unknown; statusCode?: number; code?: string; isRetryable?: boolean };
   if (e.lastError) return transientFailure(e.lastError);
   if (e.statusCode) return e.statusCode === 408 || e.statusCode === 429 || e.statusCode >= 500;

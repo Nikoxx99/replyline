@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 import { withTenant } from "../core/budget.js";
+import { config } from "../core/config.js";
 import { crawl, loadFile, SUPPORTED_EXTENSIONS } from "../core/ingest.js";
 import { upsertDocument } from "../core/knowledge.js";
 import type { Tenant } from "../core/tenants.js";
@@ -28,7 +29,7 @@ class ImportReport {
     const message = cliError(e);
     const keyError = embedding && (/api[_ -]?key|credentials|authentication/i.test(message) || [401, 403].includes(e?.statusCode));
     this.errors.push({ source, message: keyError
-      ? "Embedding model authentication failed. Set OPENAI_API_KEY in .env or use EMBEDDING_PROVIDER=fake for the sample."
+      ? `Embedding model authentication failed. Set ${config.embeddingProvider === "cloudflare" ? "CLOUDFLARE_API_TOKEN" : "OPENAI_API_KEY"} in .env or use EMBEDDING_PROVIDER=fake for the sample.`
       : message });
   }
 
