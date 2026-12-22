@@ -301,7 +301,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   // ---------------- tools ----------------
   "tool add": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "d:description url method param* header* bind*", ["description", "url"]);
+    const { v, p } = parse(args, "d:description url method param* header* bind* context?", ["description", "url"]);
     const method = String(v.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "POST") throw new Error("The method must be GET or POST.");
     const parameters: ToolParam[] = (v.param ?? []).map(parseParam);
@@ -309,7 +309,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       const ex = parameters.find((x) => x.name === pname);
       if (ex) ex.from = source; else parameters.push({ name: pname, type: "string", description: pname, required: true, from: source });
     }
-    const tl = await addTool((await tenant()).id, { name: need(p, 0, "name"), description: v.description, method, url: v.url, parameters, headers: Object.fromEntries((v.header ?? []).map(parseHeader)) });
+    const tl = await addTool((await tenant()).id, { name: need(p, 0, "name"), description: v.description, method, url: v.url, parameters, context: Boolean(v.context), headers: Object.fromEntries((v.header ?? []).map(parseHeader)) });
     console.log(`Tool ${tl.name} is ready. Try it with: replyline tool test ${tl.name}`);
   },
   "tool import": async ({ args, tenant }) => {
@@ -319,12 +319,12 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   "tool list": async ({ args, tenant }) => {
     const { v } = parse(args);
     printList(Boolean(v.json), (await listTools((await tenant()).id)).map(withMaskedHeaders), "No tools yet. Add one with: replyline tool add <name> -d ... --url ...",
-      (x) => `${x.name.padEnd(24)} ${x.method.padEnd(4)} ${x.url}${x.active ? "" : "  [disabled]"}\n${" ".repeat(25)}${x.description}`);
+      (x) => `${x.name.padEnd(24)} ${x.method.padEnd(4)} ${x.url}${x.context ? "  [context]" : ""}${x.active ? "" : "  [disabled]"}\n${" ".repeat(25)}${x.description}`);
   },
   "tool show": async ({ args, tenant }) => {
     const { v, p } = parse(args), x = await getTool((await tenant()).id, need(p, 0, "name")), safe = withMaskedHeaders(x);
     print(Boolean(v.json), safe, () => {
-      console.log(`${x.name}  ${x.method} ${x.url}${x.active ? "" : "  [disabled]"}\n${x.description}`);
+      console.log(`${x.name}  ${x.method} ${x.url}${x.context ? "  [context]" : ""}${x.active ? "" : "  [disabled]"}\n${x.description}`);
       for (const pr of x.parameters) console.log(`  - ${pr.name} (${pr.type}${pr.required ? "" : ", optional"}${pr.from ? `, from ${pr.from}` : ""}): ${pr.description}`);
       for (const [k, val] of Object.entries(safe.headers)) console.log(`  ${k}: ${val}`);
     });

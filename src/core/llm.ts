@@ -21,9 +21,16 @@ function cloudflare() {
   if (!config.cloudflareAccountId || !token) throw new ModelSetupError("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to use Cloudflare Workers AI.");
   return { token, url: `${config.cloudflareApiUrl}/accounts/${config.cloudflareAccountId}/ai` };
 }
+/** Workers AI rejects the `content: null` that the OpenAI protocol allows in a message that only calls tools. */
+const textInEveryMessage: typeof fetch = (url, init) => {
+  if (typeof init?.body !== "string" || !init.body.includes('"content":null')) return fetch(url, init);
+  const body = JSON.parse(init.body);
+  for (const m of body.messages ?? []) m.content ??= "";
+  return fetch(url, { ...init, body: JSON.stringify(body) });
+};
 const loadCloudflare = lazy(async () => {
   const { url, token } = cloudflare();
-  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare" });
+  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare", fetch: textInEveryMessage });
 });
 
 /** The configuration cannot work as it is: retrying does not help. */
@@ -117,7 +124,8 @@ export async function embed(texts: string[]): Promise<number[][]> {
   const { embeddings, usage } = await embedMany({
     model: provider.embedding(config.embeddingModel), values: texts, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
   });
-  await recordUsage("embedding", { input: usage?.tokens });
+  // Some providers do not report what an embedding used.
+  await recordUsage("embedding", { input: usage?.tokens || texts.reduce((n, t) => n + Math.ceil(t.length / 4), 0) });
   for (const e of embeddings) if (e.length !== config.embeddingDim) throw new Error(`The model returned ${e.length}-dimension vectors but EMBEDDING_DIM is ${config.embeddingDim}.`);
   return embeddings;
 }

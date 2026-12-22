@@ -13,7 +13,7 @@ export function toolInput(it: any): ToolInput {
   const method = String(it.method ?? "GET").toUpperCase();
   if (method !== "GET" && method !== "POST") throw new Error("Use GET or POST for the tool method.");
   return {
-    name: it.name, description: it.description, method, url: it.url, headers: it.headers ?? {},
+    name: it.name, description: it.description, method, url: it.url, headers: it.headers ?? {}, context: it.context === true,
     parameters: (it.parameters ?? []).map((x: any) => typeof x === "string" ? parseParam(x) : {
       name: x.name, type: x.type ?? "string", description: x.description ?? x.name, required: x.required ?? true,
       ...(x.from ? { from: x.from } : {}),

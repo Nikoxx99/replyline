@@ -267,7 +267,7 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
   }
 
   const only = (agentSession ?? undefined)?.vars?._tools;
-  if (Array.isArray(only)) agentTools = rawTools.filter((t) => only.includes(t.name));
+  if (Array.isArray(only)) agentTools = rawTools.filter((t) => t.context || only.includes(t.name));
 
   // ---- AI agent ----
   let reply: Awaited<ReturnType<typeof answer>>;
