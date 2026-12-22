@@ -309,6 +309,30 @@ test("messages the business starts: once, never on top of the customer, and the 
   await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='reminder'", [tenant.id]);
 });
 
+test("an entry flow can answer the first question right away and show the menu only for a greeting", async () => {
+  const { flow, errors } = checkFlow({
+    id: "front", start: "which",
+    nodes: {
+      which: { type: "branch", cases: [{ value: "{{input}}", matches: "^\\W*(hi|hello)\\W*$", next: "menu" }], else: "ai" },
+      menu: { type: "menu", text: "Welcome", options: [{ label: "Ask", next: "ai" }] },
+      ai: { type: "agent", tools: [], answer: true },
+    },
+  });
+  assert.deepEqual(errors, []);
+  await saveFlow(tenant.id, flow!);
+  const before = tenant.settings?.entry_flow;
+  await updateSettings(slug, { entry_flow: "front" });
+  await refresh();
+  await handleEvent(tenant, wa(140, "Hello!"));
+  assert.match(replies(140).at(-1)!.body.content, /Welcome/);
+  await handleEvent(tenant, wa(141, "do you ship to Canada?"));
+  assert.equal(replies(141).length, 1);
+  assert.doesNotMatch(replies(141)[0].body.content, /Welcome/);
+  await updateSettings(slug, { entry_flow: before ?? null });
+  await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='front'", [tenant.id]);
+  await refresh();
+});
+
 test("the loop guard hands off a conversation that keeps bouncing", async () => {
   await updateSettings(slug, { max_bot_turns: 2 });
   await refresh();

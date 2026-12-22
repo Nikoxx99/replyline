@@ -257,8 +257,8 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
       // The flow answered (or an agent node took over and waits for the customer's question).
       return plan({ commit: { session: step.session, event: { kind: "answered", detail } }, result: { action: "answered", messages: burst.length, flow: flow.id } });
     }
-    // A free-text question beside a menu: the AI agent answers it and the menu stays.
-    agentQuestion = step.next.question;
+    // A free-text question beside a menu (the AI agent answers it and the menu stays) or an agent node that answers.
+    agentQuestion = step.session?.mode === "agent" ? question : step.next.question;
     agentInstructions = step.session?.vars?._instructions as string | undefined;
     agentSession = step.session;
   } else if (session?.mode === "agent") {

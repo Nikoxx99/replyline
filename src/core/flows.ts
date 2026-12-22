@@ -21,7 +21,7 @@ export type Node =
   | { type: "tool"; tool: string; args: Record<string, string>; var: string; next: string; on_error?: string }
   | { type: "branch"; cases: { value: string; equals?: string; contains?: string; matches?: string; exists?: boolean; next: string }[]; else: string }
   | { type: "action"; add_labels?: string[]; remove_labels?: string[]; attributes?: Record<string, string>; team_id?: number; assignee_id?: number; priority?: Priority; status?: "open" | "pending" | "resolved" | "snoozed"; next?: string }
-  | { type: "agent"; text?: string; instructions?: string; tools?: string[] }
+  | { type: "agent"; text?: string; instructions?: string; tools?: string[]; answer?: boolean }
   | { type: "handoff"; text?: string; category: "no_info" | "asked_for_human" | "complaint" | "payment" | "upset" | "other"; reason?: string; note?: string; team_id?: number; assignee_id?: number; labels?: string[]; priority?: Priority }
   | { type: "end"; text?: string };
 
@@ -107,6 +107,7 @@ const FLOW_SCHEMA: JsonSchema = {
           nodeObj("agent", {
             text: str({ description: "sent before the AI agent takes over", maxLength: 4096 }),
             instructions: str({ description: "extra instructions for the AI agent in this conversation", maxLength: 4096 }),
+            answer: { description: "answers the message that got here right away, instead of waiting for the next one", type: "boolean" },
             tools: { description: "names of the only tools the AI agent may use here; by default all of them", type: "array", maxItems: 50, items: str({ pattern: "^[a-z][a-z0-9_]{1,47}$" }) },
           }),
           nodeObj("handoff", {
@@ -417,7 +418,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         const instructions = node.instructions ? tmpl(node.instructions) : undefined;
         if (instructions) s.vars._instructions = instructions; else delete s.vars._instructions;
         if (node.tools) s.vars._tools = node.tools; else delete s.vars._tools;
-        return done({ kind: "agent", instructions }, { ...s, mode: "agent" });
+        return done({ kind: "agent", instructions, ...(node.answer && input ? { question: input } : {}) }, { ...s, mode: "agent" });
       }
       case "handoff": {
         // Its team, labels and priority are applied by the caller, on top of the tenant's handoff routing.
