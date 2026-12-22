@@ -18,9 +18,11 @@ export type AgentTool = {
   id: string; name: string; description: string; method: "GET" | "POST"; url: string;
   headers: Record<string, string>; parameters: ToolParam[]; active: boolean;
   /** Called before every AI answer and given to the model, which can neither skip it nor call it itself. */
-  context: boolean; created_at: Date; updated_at: Date;
+  context: boolean;
+  /** Regular expression of what an answer says when this tool has run; such an answer is not sent if it did not. */
+  claim: string | null; created_at: Date; updated_at: Date;
 };
-export type ToolInput = { name: string; description: string; method?: "GET" | "POST"; url: string; headers?: Record<string, string>; parameters?: ToolParam[]; context?: boolean };
+export type ToolInput = { name: string; description: string; method?: "GET" | "POST"; url: string; headers?: Record<string, string>; parameters?: ToolParam[]; context?: boolean; claim?: string | null };
 type ToolRow = AgentTool & { headers_enc: string | null };
 
 export const FIELD_TOOL_HEADERS = "agent_tools.headers";
@@ -55,6 +57,9 @@ export function parseHeader(spec: string): [string, string] {
   return [spec.slice(0, i).trim(), spec.slice(i + 1).trim()];
 }
 
+/** The expression as the check runs it: any case, whole Unicode. */
+export const claimRegex = (claim: string) => new RegExp(claim, "iu");
+
 export function validate(input: ToolInput) {
   if (!/^[a-z][a-z0-9_]{1,47}$/.test(input.name)) throw new Error("Tool names use lowercase letters, numbers and _ (e.g. get_order).");
   if (!input.description?.trim()) throw new Error("Describe what the tool is for: the agent decides when to use it from this description.");
@@ -65,17 +70,23 @@ export function validate(input: ToolInput) {
   for (const p of input.parameters ?? []) if (p.from && !(TOOL_SOURCES as readonly string[]).includes(p.from)) throw new Error(`Parameter ${p.name}: unknown source "${p.from}".`);
   const open = input.context ? input.parameters?.find((p) => p.required && !p.from) : undefined;
   if (open) throw new Error(`A context tool runs before the model does, so every required parameter must come from the conversation: bind ${open.name}, or make it optional.`);
+  if (input.claim) {
+    if (input.context) throw new Error("A context tool always runs, so there is no claim to check.");
+    let re: RegExp;
+    try { re = claimRegex(input.claim); } catch (e: any) { throw new Error(`The claim is not a valid regular expression: ${e.message}`); }
+    if (re.test("")) throw new Error("The claim matches any answer. Write the words that say the tool has run.");
+  }
 }
 
 export async function addTool(tenantId: string, input: ToolInput): Promise<AgentTool> {
   validate(input);
   const { rows } = await query<ToolRow>(
-    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters, context)
-     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7,$8)
+    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters, context, claim)
+     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7,$8,$9)
      ON CONFLICT (tenant_id, name) DO UPDATE SET description=EXCLUDED.description, method=EXCLUDED.method, url=EXCLUDED.url,
-       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, context=EXCLUDED.context, updated_at=now() RETURNING *`,
+       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, context=EXCLUDED.context, claim=EXCLUDED.claim, updated_at=now() RETURNING *`,
     [tenantId, input.name, input.description.trim(), input.method ?? "GET", input.url,
-      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? []), input.context ?? false],
+      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? []), input.context ?? false, input.claim || null],
   );
   return fromRow(rows[0]);
 }

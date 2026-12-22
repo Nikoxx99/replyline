@@ -151,6 +151,19 @@
             "default": false,
             "description": "called before every AI answer and given to the model, instead of leaving the call to it",
             "type": "boolean"
+          },
+          "claim": {
+            "description": "regular expression of what an answer says when this tool has run; an answer that says it without running the tool is not sent",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

@@ -301,7 +301,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   // ---------------- tools ----------------
   "tool add": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "d:description url method param* header* bind* context?", ["description", "url"]);
+    const { v, p } = parse(args, "d:description url method param* header* bind* context? claim", ["description", "url"]);
     const method = String(v.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "POST") throw new Error("The method must be GET or POST.");
     const parameters: ToolParam[] = (v.param ?? []).map(parseParam);
@@ -309,7 +309,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       const ex = parameters.find((x) => x.name === pname);
       if (ex) ex.from = source; else parameters.push({ name: pname, type: "string", description: pname, required: true, from: source });
     }
-    const tl = await addTool((await tenant()).id, { name: need(p, 0, "name"), description: v.description, method, url: v.url, parameters, context: Boolean(v.context), headers: Object.fromEntries((v.header ?? []).map(parseHeader)) });
+    const tl = await addTool((await tenant()).id, { name: need(p, 0, "name"), description: v.description, method, url: v.url, parameters, context: Boolean(v.context), claim: v.claim, headers: Object.fromEntries((v.header ?? []).map(parseHeader)) });
     console.log(`Tool ${tl.name} is ready. Try it with: replyline tool test ${tl.name}`);
   },
   "tool import": async ({ args, tenant }) => {
@@ -326,6 +326,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(Boolean(v.json), safe, () => {
       console.log(`${x.name}  ${x.method} ${x.url}${x.context ? "  [context]" : ""}${x.active ? "" : "  [disabled]"}\n${x.description}`);
       for (const pr of x.parameters) console.log(`  - ${pr.name} (${pr.type}${pr.required ? "" : ", optional"}${pr.from ? `, from ${pr.from}` : ""}): ${pr.description}`);
+      if (x.claim) console.log(`  Answers matching /${x.claim}/ are sent only if this tool ran.`);
       for (const [k, val] of Object.entries(safe.headers)) console.log(`  ${k}: ${val}`);
     });
   },

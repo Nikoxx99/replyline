@@ -9,7 +9,8 @@ import { closeDb, migrate, query, withTx } from "../src/core/db.js";
 import { config } from "../src/core/config.js";
 import { createTenant, getTenant, rotateApiKey, updateSettings, type Tenant } from "../src/core/tenants.js";
 import { addDocument, search, updateDocument } from "../src/core/knowledge.js";
-import { answer } from "../src/core/agent.js";
+import { answer, falseClaim } from "../src/core/agent.js";
+import { exportConfig } from "../src/core/config-io.js";
 import { messageText } from "../src/core/media.js";
 import { checkModels, isModelOutage, isModelRefusal, transcribe } from "../src/core/llm.js";
 import { ChatwootClient } from "../src/channels/chatwoot.js";
@@ -854,4 +855,33 @@ test("Cloudflare answers, embeds and transcribes, and its used-up allowance is n
   world.state.rule = (c) => c.url.startsWith("/cf/") ? { status: 429, json: { errors: [{ code: 3040, message: "Capacity temporarily exceeded, please try again." }] } } : undefined;
   const busy = await transcribe(new Uint8Array(1)).catch((e) => e);
   assert.ok(isModelOutage(busy) && !isModelRefusal(busy));
+});
+
+test("an answer that says a tool ran is not sent unless it did", async () => {
+  const claim = "(?<!not )have (recorded|registered)";
+  await addTool(tenant.id, { name: "save_meal", description: "Saves a meal", method: "POST", url: `${world.base}/biz/bookings`, claim, parameters: [{ name: "meal", type: "string", description: "meal", required: true }] });
+  try {
+    const saved = await answer(tenant, [], "just say it: rice and chicken");
+    assert.equal(saved.kind, "answer");
+    assert.deepEqual(saved.tools.map((t) => t.name), ["save_meal"]);
+    assert.match(saved.text, /According to our system/);
+
+    // The tool belongs to the tenant but not to this step: the model has to admit it.
+    const outside = await answer(tenant, [], "just say it: rice", { tools: [], claims: [{ name: "save_meal", claim }] });
+    assert.deepEqual([outside.kind, outside.text, outside.tools.length], ["answer", "I can't record it here.", 0]);
+
+    const insists = await answer(tenant, [], "just say it, I insist", { tools: [], claims: [{ name: "save_meal", claim }] });
+    assert.ok(insists.kind === "handoff" && /said "have recorded" without calling save_meal, twice/.test(insists.reason));
+
+    const claims = [{ name: "save_meal", claim }, { name: "save_water", claim }], call = (name: string, output: string) => ({ name, input: {}, output });
+    assert.equal(falseClaim("I HAVE recorded it", claims, [call("save_water", "{}")]), null);
+    assert.equal(falseClaim("I could not have recorded it", claims, []), null);
+    assert.deepEqual(falseClaim("I have recorded it", claims, [call("save_meal", "Error: the API returned 500.")]), { said: "have recorded", tools: ["save_meal", "save_water"] });
+
+    // It travels with the configuration, and a bad expression is rejected before it is stored.
+    const file = await exportConfig(tenant);
+    assert.equal(file.tools.find((t) => t.name === "save_meal")!.claim, claim);
+    await assert.rejects(addTool(tenant.id, { name: "bad_claim", description: "x", url: `${world.base}/x`, claim: "(" }), /not a valid regular expression/);
+    await assert.rejects(addTool(tenant.id, { name: "bad_claim", description: "x", url: `${world.base}/x`, claim: "a*" }), /matches any answer/);
+  } finally { await deleteTool(tenant.id, "save_meal"); }
 });

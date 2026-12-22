@@ -274,6 +274,7 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
   try {
     reply = await answer(tenant, history, agentQuestion, {
       instructions: agentInstructions, tool: toolContext(conversationId, ctx), tools: agentTools.map(toolFromRow), run,
+      claims: rawTools.flatMap((t) => (t.claim ? [{ name: t.name, claim: t.claim }] : [])),
     });
   } catch (e) {
     if (!(e instanceof BudgetExceededError)) throw e;

@@ -1,7 +1,7 @@
 // The agent: searches the tenant's knowledge, calls tools, and answers or hands off to a human.
 import { complete, respond, type ChatMessage, type ToolTrace } from "./llm.js";
 import { search, type SearchHit } from "./knowledge.js";
-import { listTools, runTool, toToolSet, type AgentTool, type ToolContext, type ToolRunner } from "./tools.js";
+import { claimRegex, listTools, runTool, toToolSet, type AgentTool, type ToolContext, type ToolRunner } from "./tools.js";
 import { withTenant } from "./budget.js";
 import type { Tenant } from "./tenants.js";
 
@@ -19,7 +19,10 @@ export type AnswerOptions = {
   tools?: AgentTool[];
   /** How to run a tool (the turn's own runner remembers calls that change data, so a retry does not repeat them). */
   run?: ToolRunner;
+  /** Every claim of the tenant, also of tools left out of this step: saying they ran would be just as false. */
+  claims?: ToolClaim[];
 };
+type ToolClaim = { name: string; claim: string };
 
 export const DEFAULT_HANDOFF_MESSAGE = "Let me connect you with someone from our team. They'll reply shortly.";
 
@@ -76,6 +79,18 @@ export function parseHandoff(text: string): { category: HandoffCategory; reason:
   return { category, reason: (m ? m[2] : first).trim().replace(/^<(.*)>$/, "$1") || "no reason given", ...(message ? { message } : {}) };
 }
 
+/** The words of the answer that say a tool has run when none of the tools that would make them true did. */
+export function falseClaim(text: string, claims: ToolClaim[], called: ToolTrace[]): { said: string; tools: string[] } | null {
+  const hits = claims.flatMap((c) => { const m = text.match(claimRegex(c.claim)); return m ? [{ name: c.name, said: m[0] }] : []; });
+  const ran = new Set(called.filter((c) => !String(c.output).startsWith("Error:")).map((c) => c.name));
+  return hits.length && !hits.some((h) => ran.has(h.name)) ? { said: hits[0].said, tools: hits.map((h) => h.name) } : null;
+}
+
+const claimNote = (said: string, usable: string[]) => `[Automatic check. The customer did not write this and has not seen your draft.]
+Your draft says "${said}", but you called no tool that does it, so nothing was saved or done.
+${usable.length ? `If the customer gave you what is needed, call the right tool now (${usable.join(", ")}) and then write the answer.
+Otherwise write` : "You cannot do it at this point. Write"} the answer for the customer again without saying or implying that it was done.`;
+
 export const answer = (tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> =>
   withTenant(tenant, async () => {
     // Search with the question plus a bit of history, so "and how much is it?" makes sense.
@@ -90,15 +105,25 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
       return { tools: all.filter((t) => !t.context), live };
     };
     const [hits, { tools, live }] = await Promise.all([search(tenant.id, q), loadTools()]);
-    const { text, tools: called, cutShort } = await respond(
-      buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions, live),
-      [...recent, { role: "user", content: current }],
-      toToolSet(tools, opts.tool, run),
-    );
+    const system = buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions, live);
+    const messages: ChatMessage[] = [...recent, { role: "user", content: current }];
+    const toolSet = toToolSet(tools, opts.tool, run);
+    let { text, tools: called, cutShort } = await respond(system, messages, toolSet);
+    // Some models write "I have registered it" instead of calling the tool. One chance to do it; if it insists, a person takes over.
+    const claims = opts.claims ?? tools.flatMap((t) => (t.claim ? [{ name: t.name, claim: t.claim }] : []));
+    let lie = parseHandoff(text) ? null : falseClaim(text, claims, called);
+    if (lie) {
+      const again = await respond(system, [...messages, { role: "assistant", content: text },
+        { role: "user", content: claimNote(lie.said, lie.tools.filter((n) => n in toolSet)) }], toolSet);
+      ({ text, cutShort } = again);
+      called = [...called, ...again.tools];
+      lie = parseHandoff(text) ? null : falseClaim(text, claims, called);
+    }
     const trace: ToolTrace[] = [...live.map((l) => ({ name: l.name, input: {}, output: l.result })), ...called];
     const handoff = parseHandoff(text);
-    if (handoff || !text) {
-      const h = handoff ?? { category: "other" as const, reason: cutShort
+    if (handoff || !text || lie) {
+      const h = handoff ?? { category: "other" as const, reason: lie
+        ? `the model said "${lie.said}" without calling ${lie.tools.join(" or ")}, twice` : cutShort
         ? "the model used up MAX_OUTPUT_TOKENS before writing an answer" : "the model returned no answer" };
       // The business's own message wins; otherwise the one the model wrote in the customer's language.
       return {
