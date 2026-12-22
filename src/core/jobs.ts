@@ -21,6 +21,8 @@ export type TurnContext = {
   /** Whether menus go out as buttons; by default it depends on the channel. */
   buttons?: boolean;
   labels?: string[];
+  /** A person has the conversation: only a flow whose triggers work with a person may answer. */
+  only_triggers?: boolean;
   /** The conversation's custom attributes when the webhook arrived. */
   attributes?: Record<string, unknown>;
   contact?: { id?: number; name?: string; email?: string; phone?: string };

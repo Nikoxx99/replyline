@@ -2,6 +2,7 @@
 // talks to Replyline without Chatwoot. One request per customer message; the replies come back in the response.
 //
 //   POST /v1/tenants/<slug>/messages                       Authorization: Bearer rlk_...
+//   POST /v1/tenants/<slug>/outbound                       a message the business starts (Chatwoot conversations)
 //   POST /v1/tenants/<slug>/conversations/<id>/status      {"status": "bot" | "human" | "resolved"}
 //
 // The same flows, agent, tools, handoffs, learning and metrics run as with Chatwoot.
@@ -13,6 +14,8 @@ import { inProgress } from "../core/jobs.js";
 import { processTurn, resolveMedia, type Channel } from "../core/turn.js";
 import { validateSchema, type JsonSchema } from "../core/schema.js";
 import { config } from "../core/config.js";
+import { OutboundError, sendOutbound, type OutboundInput } from "../core/outbound.js";
+import { ChatwootClient } from "./chatwoot.js";
 import { jsonRes, type HttpReq, type HttpRes } from "./http.js";
 import type { SelectItem, Priority } from "./chatwoot.js";
 
@@ -49,6 +52,25 @@ const MESSAGE_SCHEMA: JsonSchema = {
     role: { type: "string", enum: ["customer", "agent"], default: "customer" },
     contact: { type: "object", additionalProperties: false, properties: { id: { type: "string", maxLength: 200 }, name: { type: "string", maxLength: 200 }, email: { type: "string", maxLength: 320 }, phone: { type: "string", maxLength: 50 } } },
     buttons: { type: "boolean", default: true },
+  },
+};
+
+const OUTBOUND_SCHEMA: JsonSchema = {
+  type: "object", additionalProperties: false, required: ["id", "conversation_id"],
+  properties: {
+    id: { type: "string", minLength: 1, maxLength: 190 },
+    conversation_id: { type: "integer", exclusiveMinimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    text: { type: "string", minLength: 1, maxLength: 4096 },
+    flow: { type: "string", minLength: 1, maxLength: 48 },
+    vars: { type: "object" },
+    template: {
+      type: "object", additionalProperties: false, required: ["name", "language"],
+      properties: { name: { type: "string", minLength: 1, maxLength: 512 }, language: { type: "string", minLength: 2, maxLength: 10 }, category: { type: "string", maxLength: 30 }, params: { type: "object" } },
+    },
+    contact: MESSAGE_SCHEMA.properties!.contact,
+    channel: { type: "string", maxLength: 100 },
+    window_hours: { type: "number", minimum: 0, maximum: 720 },
+    when_human: { type: "string", enum: ["skip", "send"] },
   },
 };
 
@@ -187,7 +209,8 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
   if (req.method !== "POST") return jsonRes({ error: { code: "not_found", message: "Not found." } }, 404);
   const mMsg = req.path.match(/^\/v1\/tenants\/([^/]+)\/messages$/);
   const mStat = mMsg ? null : req.path.match(/^\/v1\/tenants\/([^/]+)\/conversations\/([^/]+)\/status$/);
-  const slug = decodeURIComponent((mMsg ?? mStat)?.[1] ?? "");
+  const mOut = req.path.match(/^\/v1\/tenants\/([^/]+)\/outbound$/);
+  const slug = decodeURIComponent((mMsg ?? mStat ?? mOut)?.[1] ?? "");
   if (!slug) return jsonRes({ error: { code: "not_found", message: "Not found." } }, 404);
 
   let tenant: Tenant;
@@ -204,6 +227,20 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
   const raw = await req.text();
   let body: any = null;
   try { body = JSON.parse(raw); } catch {}
+
+  if (mOut) {
+    const parsed = validateSchema<OutboundInput>(OUTBOUND_SCHEMA, body);
+    if (!parsed.success) return jsonRes({ error: { code: "invalid_request", message: "Invalid request.", issues: parsed.error.issues } }, 400);
+    if (Boolean(parsed.data.text) === Boolean(parsed.data.flow)) return jsonRes({ error: { code: "invalid_request", message: "Send either text or flow." } }, 400);
+    const { contact, ...rest } = parsed.data;
+    try {
+      return jsonRes(await inProgress(sendOutbound(tenant, { ...rest, contact: contact && { name: contact.name, email: contact.email, phone: contact.phone } }, new ChatwootClient(tenant))));
+    } catch (e: any) {
+      if (e instanceof OutboundError) return jsonRes({ error: { code: "invalid_request", message: e.message } }, 422);
+      console.error(`[${tenant.slug}] outbound`, e);
+      return jsonRes({ error: { code: "temporarily_unavailable", message: "Could not send now; try the same id again.", retry: true } }, 503);
+    }
+  }
 
   if (mMsg) {
     const parsed = validateSchema<ParsedMessage>(MESSAGE_SCHEMA, body);

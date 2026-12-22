@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getTenant, getTenantById, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { clean, commitTurn, logEvent, saveMessage } from "../core/conversations.js";
 import { safeEqual } from "../core/secrets.js";
-import { saveSession } from "../core/flows.js";
+import { isTriggered, saveSession, type Flow } from "../core/flows.js";
 import {
   claimTurn, finishTurn, forgetClaim, holdLease, inProgress, isStopping, queueStats, recordReceipt, retryLater,
   type TurnContext, type TurnJob,
@@ -74,6 +74,25 @@ function botAllowed(tenant: Tenant, ctx: TurnContext): { ok: true } | { ok: fals
   return hit ? { ok: false, why: `label "${hit}" keeps the bot out` } : { ok: true };
 }
 
+const digits = (s: string) => s.replace(/\D/g, "");
+/** Pilot mode: with a list of phone numbers, everyone else is left exactly as if there were no bot. */
+export function outsidePilot(tenant: Tenant, phone?: string): boolean {
+  const only = strings(tenant.settings?.only_contacts).map(digits).filter(Boolean);
+  return only.length > 0 && !only.includes(digits(phone ?? ""));
+}
+
+/** Whether a flow must answer although a person has the conversation (an emergency), at most once every 30 minutes. */
+async function triggersWithHuman(tenant: Tenant, conversationId: number, text: string): Promise<boolean> {
+  if (!text) return false;
+  const { rows } = await query<{ definition: Flow }>(
+    `SELECT definition FROM flows f WHERE tenant_id=$1 AND active AND (definition->>'trigger_with_human')::bool
+       AND NOT EXISTS (SELECT 1 FROM agent_events e WHERE e.tenant_id=$1 AND e.conversation_id=$2
+         AND e.detail->>'flow' = f.flow_id AND e.created_at > now() - interval '30 minutes')`,
+    [tenant.id, conversationId],
+  );
+  return rows.some((r) => isTriggered(r.definition, text));
+}
+
 /**
  * Whether a person is handling the conversation, by Replyline's own memory rather than Chatwoot's status:
  * a webhook that arrives late or out of order (R16), or a move to Open that failed (R17), must not wake the bot.
@@ -129,6 +148,18 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
     return text ? receive(tenant, { ...payload, event: "message_created", message_type: "incoming", content: text, attachments: [] }, client) : done({ action: "ignored", why: "empty selection" });
   }
 
+  if (event === "message_created" || event === "conversation_status_changed") {
+    const phone = conversation.meta?.sender?.phone_number ?? payload.meta?.sender?.phone_number ?? contextOf(payload).contact?.phone;
+    if (outsidePilot(tenant, phone)) {
+      // Nothing is stored. An inbox with a bot starts conversations as Pending, where agents do not see them.
+      if (event === "message_created" && payload.message_type === "incoming" && conversation.status === "pending") {
+        await (client ?? new ChatwootClient(tenant)).setStatus(conversationId, "open");
+        return done({ action: "ignored", why: "not in the pilot", opened: true });
+      }
+      return done({ action: "ignored", why: "not in the pilot" });
+    }
+  }
+
   if (event === "message_created") {
     const messageId = Number(payload.id) || undefined;
     if (payload.message_type === "outgoing" && payload.sender?.type === "agent_bot") {
@@ -179,7 +210,8 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
     const pending = !conversation.status || conversation.status === "pending";
     const why = !allowed.ok ? allowed.why
       : !pending || (await humanHasIt(tenant, conversationId, messageId)) ? "a human is handling it" : null;
-    if (why) {
+    if (allowed.ok && why && await triggersWithHuman(tenant, conversationId, typed)) context.only_triggers = true;
+    else if (why) {
       const id = await saveMessage(tenant.id, { conversationId, chatwootMessageId: messageId, role: "customer", content: typed, handled: true, attachments });
       if (id === null) return done({ action: "ignored", why: "duplicate message" });
       // Not the bot's turn; attachments still become text for the history and for learning.

@@ -21,11 +21,11 @@ export type Node =
   | { type: "tool"; tool: string; args: Record<string, string>; var: string; next: string; on_error?: string }
   | { type: "branch"; cases: { value: string; equals?: string; contains?: string; matches?: string; exists?: boolean; next: string }[]; else: string }
   | { type: "action"; add_labels?: string[]; remove_labels?: string[]; attributes?: Record<string, string>; team_id?: number; assignee_id?: number; priority?: Priority; status?: "open" | "pending" | "resolved" | "snoozed"; next?: string }
-  | { type: "agent"; text?: string; instructions?: string }
+  | { type: "agent"; text?: string; instructions?: string; tools?: string[] }
   | { type: "handoff"; text?: string; category: "no_info" | "asked_for_human" | "complaint" | "payment" | "upset" | "other"; reason?: string; note?: string; team_id?: number; assignee_id?: number; labels?: string[]; priority?: Priority }
   | { type: "end"; text?: string };
 
-export type Flow = { $schema?: string; id: string; name?: string; description?: string; start: string; keywords: string[]; nodes: Record<string, Node> };
+export type Flow = { $schema?: string; id: string; name?: string; description?: string; start: string; keywords: string[]; triggers?: string[]; trigger_with_human?: boolean; nodes: Record<string, Node> };
 
 const str = (extra: JsonSchema = {}): JsonSchema => ({ type: "string", ...extra });
 const idProp = (description?: string): JsonSchema => str({ ...(description ? { description } : {}), pattern: "^[A-Za-z0-9_-]{1,64}$" });
@@ -49,6 +49,8 @@ const FLOW_SCHEMA: JsonSchema = {
     description: str({ maxLength: 2000 }),
     start: idProp(),
     keywords: { default: [], description: 'messages that start this flow at any time, e.g. ["menu", "0"]', type: "array", items: str({ minLength: 1 }) },
+    triggers: { description: 'regular expressions that start this flow when any part of the message matches, before anything else (lowercase, no accents), e.g. ["chest pain", "can(no|\'?)t breathe"]', type: "array", maxItems: 200, items: str({ minLength: 1, maxLength: 500 }) },
+    trigger_with_human: { description: "triggers also work while a person has the conversation (at most once every 30 minutes)", type: "boolean" },
     nodes: {
       type: "object",
       propertyNames: idProp(),
@@ -104,6 +106,7 @@ const FLOW_SCHEMA: JsonSchema = {
           nodeObj("agent", {
             text: str({ description: "sent before the AI agent takes over", maxLength: 4096 }),
             instructions: str({ description: "extra instructions for the AI agent in this conversation", maxLength: 4096 }),
+            tools: { description: "names of the only tools the AI agent may use here; by default all of them", type: "array", maxItems: 50, items: str({ pattern: "^[a-z][a-z0-9_]{1,47}$" }) },
           }),
           nodeObj("handoff", {
             text: str({ description: "for the customer; by default the tenant's handoff message", maxLength: 4096 }),
@@ -142,12 +145,17 @@ export function checkFlow(input: unknown, opts: { tools?: string[] } = {}): Flow
   const flow = parsed.data, errors: string[] = [], warnings: string[] = [];
   const checkRe = (name: string, pat: string, flags?: string) => { try { new RegExp(pat, flags); } catch { errors.push(`nodes.${name}: invalid regular expression ${pat}`); } };
 
+  for (const [i, t] of (flow.triggers ?? []).entries()) try { new RegExp(t, "u"); } catch { errors.push(`triggers.${i}: invalid regular expression ${t}`); }
+  if (flow.trigger_with_human && !flow.triggers?.length) warnings.push("trigger_with_human does nothing without triggers");
   if (!flow.nodes[flow.start]) errors.push(`start: there is no node "${flow.start}"`);
   for (const [name, node] of Object.entries(flow.nodes)) {
     for (const next of nextsOf(node)) if (!flow.nodes[next]) errors.push(`nodes.${name}: goes to "${next}", which does not exist`);
     if (node.type === "menu") {
       if (node.buttons !== "never") for (const o of node.options) if (o.label.length > 20) warnings.push(`nodes.${name}: "${o.label}" is longer than 20 characters; WhatsApp buttons cut it`);
       if (node.buttons === "always" && node.options.length > 10) errors.push(`nodes.${name}: WhatsApp lists take at most 10 options`);
+    }
+    if (node.type === "agent" && opts.tools) for (const t of node.tools ?? []) {
+      if (!opts.tools.includes(t)) errors.push(`nodes.${name}: the tool "${t}" does not exist for this tenant (replyline tool list)`);
     }
     if (node.type === "tool" && opts.tools && !opts.tools.includes(node.tool)) {
       errors.push(`nodes.${name}: the tool "${node.tool}" does not exist for this tenant (replyline tool list)`);
@@ -302,15 +310,16 @@ export const describeVars = (vars: Record<string, unknown>) =>
 /**
  * Advances a conversation through a flow.
  * With no session the flow starts at `start` and the customer's message is not taken as an answer.
+ * `vars` are the values it starts with.
  * With a session waiting on a menu or a question, `input` answers it.
  */
-export async function stepFlow(flow: Flow, session: Session | null, input: string, ctx: FlowContext, deps: FlowDeps): Promise<FlowStep> {
+export async function stepFlow(flow: Flow, session: Session | null, input: string, ctx: FlowContext, deps: FlowDeps, vars: Record<string, unknown> = {}): Promise<FlowStep> {
   const outputs: FlowOutput[] = [], effects: FlowEffect[] = [], trace: string[] = [];
   // A session on a node that no longer exists (the flow was edited) starts over.
   if (session && !flow.nodes[session.node]) session = null;
   const s: Session = session && session.flow_id === flow.id
     ? { ...session, vars: { ...session.vars } }
-    : { flow_id: flow.id, node: flow.start, mode: "flow", vars: {}, retries: 0 };
+    : { flow_id: flow.id, node: flow.start, mode: "flow", vars: { ...vars }, retries: 0 };
   const tmpl = (t: string) => render(t, { vars: s.vars, contact: ctx.contact, conversation: ctx.conversation, input });
   const done = (next: FlowNext, keep: Session | null): FlowStep => ({ outputs, effects, next, session: keep, trace });
   const toHuman = (reason: string): FlowStep => done({ kind: "handoff", category: "other", reason, note: `Flow "${flow.id}": ${reason}.\n${describeVars(s.vars)}`.trim() }, null);
@@ -405,6 +414,7 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
         if (node.text) outputs.push({ text: tmpl(node.text) });
         const instructions = node.instructions ? tmpl(node.instructions) : undefined;
         if (instructions) s.vars._instructions = instructions; else delete s.vars._instructions;
+        if (node.tools) s.vars._tools = node.tools; else delete s.vars._tools;
         return done({ kind: "agent", instructions }, { ...s, mode: "agent" });
       }
       case "handoff": {
@@ -424,6 +434,12 @@ export async function stepFlow(flow: Flow, session: Session | null, input: strin
 
 /** Whether a message is one of the flow's restart keywords. */
 export const isKeyword = (flow: Flow, message: string) => { const m = normalize(message); return m.length > 0 && flow.keywords.some((k) => normalize(k) === m); };
+/** Whether any part of a message matches one of the flow's triggers. */
+export const isTriggered = (flow: Flow, message: string) => {
+  if (!flow.triggers?.length) return false;
+  const m = stripAccents(message.slice(0, 5_000)).replace(/\s+/g, " ");
+  return flow.triggers.some((t) => { try { return new RegExp(t, "u").test(m); } catch { return false; } });
+};
 /** Channels where Chatwoot turns input_select into native buttons or lists. */
 const BUTTON_CHANNELS = new Set(["Channel::Whatsapp", "Channel::WebWidget", "Channel::Telegram", "Channel::FacebookPage"]);
 export const channelHasButtons = (channel?: string) => !!channel && BUTTON_CHANNELS.has(channel);

@@ -158,7 +158,7 @@ async function transcribeOnCloudflare(audio: Uint8Array): Promise<string> {
 }
 
 const DESCRIBE_PROMPT = `DESCRIBE_IMAGE
-Describe this customer chat image in 1-2 English sentences for support: what it shows and its purpose (receipt, product, damage, screenshot...). Copy verbatim any key data (amounts, references, dates, product names). Reply only with the description.`;
+Describe this customer chat image in 1-2 English sentences for support: what it shows and its purpose (receipt, product, damage, screenshot...). For food, list each item you can recognize and its visible amount. Copy verbatim any key data (amounts, references, dates, product names). Reply only with the description.`;
 
 /** Turns an image into text so the agent, the history and learning can use it. */
 export const describeImage = (image: Uint8Array, mediaType: string) =>

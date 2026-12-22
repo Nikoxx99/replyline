@@ -30,7 +30,7 @@
 3. **Intake**, before answering 200: the message is stored as unhandled with its attachments (a repeated webhook is ignored), and the conversation's turn is created or postponed by `BURST_SECONDS`. If this fails Chatwoot gets a 500 and retries.
 4. The instance that received it waits out the burst and claims the turn with the version it created. If a newer message postponed it, the newer one answers for all of them. If the process dies, the worker in any instance claims the turn once it is due.
 5. Inside the conversation lock: attachments become text (voice notes transcribed, images described), the burst is gathered, and the loop guard checks how many replies the bot sent in the last 10 minutes.
-6. Routing: a flow keyword starts that flow; an active flow continues; the tenant's entry flow starts; otherwise the AI agent answers. A flow can pass a side question to the agent, hand the conversation to the agent, or hand it to a person.
+6. Routing: a flow whose `triggers` match starts first (emergencies; with `trigger_with_human`, even while a person has the conversation); a flow keyword starts that flow; an active flow continues; the tenant's entry flow starts; otherwise the AI agent answers. A flow can pass a side question to the agent, hand the conversation to the agent, or hand it to a person.
 7. The agent searches the tenant's knowledge (hybrid search), builds the prompt with the tenant's instructions, the flow's extra instructions and the chunks found (marked as data), and may call tools for a few steps. Server-bound tool parameters come from the conversation, never from the model.
 8. Right before sending, Replyline checks the turn still exists (a person may have taken the conversation); then it delivers through the channel, applies effects (labels, attributes, team, priority) and marks the burst handled.
 9. A handoff sets the conversation to **Open** first, then sends the customer message, then the routing and the private note with the reason and what the flow captured.
@@ -39,6 +39,10 @@
 12. When the conversation is **Resolved**, its turn and flow session are cleared and the model proposes FAQs (emails and phone numbers removed) once. Someone reviews them in the panel or with `replyline faq pending`.
 
 The HTTP API channel follows the same steps 5 to 9 inside the request, with a `Channel` that collects replies, the handoff and the actions into the response. Its conversations get negative internal ids, so they never collide with Chatwoot's.
+
+Messages the business starts (`core/outbound.ts`) take the same conversation lock. They are stored before they are sent, so a crash never repeats a reminder, and they are skipped while the customer is writing, while a person has the conversation, or when WhatsApp's 24-hour window is closed and there is no template. A reminder that starts a flow saves its session, so the reply continues it.
+
+In a pilot (`only_contacts`) the intake drops the events of every other contact before storing anything, and moves their new Pending conversations to Open.
 
 ## Tables
 
@@ -67,6 +71,7 @@ src/
   cli/flows.ts          flow, chat and chatwoot commands
   panel/                web panel (FAQs, metrics, evals)
   core/turn.ts          one turn: routing between flows and agent, delivery, handoffs; the Channel interface
+  core/outbound.ts      messages the business starts (reminders, notices)
   core/jobs.ts          durable turns and the worker
   core/flows.ts         flow schema, validation, storage, sessions and the engine
   core/agent.ts         prompt, RAG, tools, the handoff decision and menu classification
