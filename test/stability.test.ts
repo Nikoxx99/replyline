@@ -821,6 +821,33 @@ test("Cloudflare answers, embeds and transcribes, and its used-up allowance is n
   const voice = world.calls.filter((c) => c.url.includes("/ai/run/")).at(-1)!;
   assert.equal(Buffer.from(voice.body.audio, "base64").toString(), "ogg");
 
+  // A context tool is read before the model answers; the model is not offered it, and the message that calls a tool has text (Workers AI rejects null).
+  await addTool(tenant.id, { name: "customer_card", description: "The customer's allergies", method: "POST", url: `${world.base}/biz/bookings`, context: true, parameters: [{ name: "phone", type: "string", description: "phone", required: true, from: "contact.phone" }] });
+  const plain = world.state.rule;
+  let chats = 0;
+  world.state.rule = (c) => !c.url.endsWith("/chat/completions") || chats++ ? plain(c) : { json: {
+    id: "c2", object: "chat.completion", created: 1, model: "m", usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "lookup_order", arguments: '{"number":"1"}' } }] } }],
+  } };
+  const seen = world.calls.length;
+  const reply = await answer(tenant, [], "do you ship to Canada?", { tool: { "contact.phone": "+15550001" } });
+  const chat = world.calls.slice(seen).filter((c) => c.url.endsWith("/chat/completions"));
+  assert.equal(chat.length, 2);
+  assert.match(chat[0].body.messages[0].content, /About this customer[\s\S]*The customer's allergies\n.*"booked":true/);
+  assert.ok(!chat[0].body.tools.some((t: any) => t.function.name === "customer_card"));
+  assert.equal(chat[1].body.messages.find((m: any) => m.tool_calls).content, "");
+  assert.deepEqual(reply.tools.map((t) => t.name), ["customer_card", "lookup_order"]);
+  await answer(tenant, [], "do you ship to Canada?");
+  assert.match(world.calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!.body.messages[0].content, /could not be read now: do not guess it/);
+  await assert.rejects(addTool(tenant.id, { name: "bad_card", description: "x", url: `${world.base}/x`, context: true, parameters: [{ name: "n", type: "string", description: "n", required: true }] }), /bind n/);
+  config.reasoningEffort = "none";
+  await answer(tenant, [], "do you ship to Canada?");
+  const quick = world.calls.filter((c) => c.url.endsWith("/chat/completions")).at(-1)!.body;
+  assert.deepEqual([quick.reasoning_effort, quick.chat_template_kwargs], [undefined, { enable_thinking: false }]);
+  config.reasoningEffort = "";
+  await deleteTool(tenant.id, "customer_card");
+  world.state.rule = plain;
+
   const usedUp = { status: 429, json: { success: false, errors: [{ code: 3036, message: "you have used up your daily free allocation of 10,000 neurons" }] } };
   world.state.rule = (c) => c.url.startsWith("/cf/") ? usedUp : undefined;
   for (const { error } of await checkModels()) assert.ok(isModelRefusal(error) && !isModelOutage(error));

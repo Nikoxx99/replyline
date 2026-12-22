@@ -108,8 +108,8 @@ export async function recordUsage(kind: "chat" | "embedding", tokens: { input?: 
   if (!tenant) return;
   const b = budgetOf(tenant);
   const p = pricesOf(b);
-  const input = Math.max(0, Math.round(tokens.input ?? 0));
-  const output = Math.max(0, Math.round(tokens.output ?? 0));
+  const input = Math.max(0, Math.round(tokens.input || 0));
+  const output = Math.max(0, Math.round(tokens.output || 0));
   const micros = Math.round(kind === "chat" ? input * p.input + output * p.output : input * p.embedding);
   try {
     await query(

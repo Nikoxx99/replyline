@@ -16,9 +16,11 @@ export type ToolContext = Partial<Record<ToolSource, string>>;
 export type ToolParam = { name: string; type: "string" | "number" | "boolean"; description: string; required: boolean; from?: ToolSource };
 export type AgentTool = {
   id: string; name: string; description: string; method: "GET" | "POST"; url: string;
-  headers: Record<string, string>; parameters: ToolParam[]; active: boolean; created_at: Date; updated_at: Date;
+  headers: Record<string, string>; parameters: ToolParam[]; active: boolean;
+  /** Called before every AI answer and given to the model, which can neither skip it nor call it itself. */
+  context: boolean; created_at: Date; updated_at: Date;
 };
-export type ToolInput = { name: string; description: string; method?: "GET" | "POST"; url: string; headers?: Record<string, string>; parameters?: ToolParam[] };
+export type ToolInput = { name: string; description: string; method?: "GET" | "POST"; url: string; headers?: Record<string, string>; parameters?: ToolParam[]; context?: boolean };
 type ToolRow = AgentTool & { headers_enc: string | null };
 
 export const FIELD_TOOL_HEADERS = "agent_tools.headers";
@@ -61,17 +63,19 @@ export function validate(input: ToolInput) {
   if (!/^https?:$/.test(url.protocol)) throw new Error("The URL must start with http:// or https://.");
   for (const m of input.url.matchAll(/\{(\w+)\}/g)) if (!input.parameters?.some((p) => p.name === m[1])) throw new Error(`The URL uses {${m[1]}} but there is no parameter with that name.`);
   for (const p of input.parameters ?? []) if (p.from && !(TOOL_SOURCES as readonly string[]).includes(p.from)) throw new Error(`Parameter ${p.name}: unknown source "${p.from}".`);
+  const open = input.context ? input.parameters?.find((p) => p.required && !p.from) : undefined;
+  if (open) throw new Error(`A context tool runs before the model does, so every required parameter must come from the conversation: bind ${open.name}, or make it optional.`);
 }
 
 export async function addTool(tenantId: string, input: ToolInput): Promise<AgentTool> {
   validate(input);
   const { rows } = await query<ToolRow>(
-    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters)
-     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7)
+    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters, context)
+     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7,$8)
      ON CONFLICT (tenant_id, name) DO UPDATE SET description=EXCLUDED.description, method=EXCLUDED.method, url=EXCLUDED.url,
-       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, updated_at=now() RETURNING *`,
+       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, context=EXCLUDED.context, updated_at=now() RETURNING *`,
     [tenantId, input.name, input.description.trim(), input.method ?? "GET", input.url,
-      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? [])],
+      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? []), input.context ?? false],
   );
   return fromRow(rows[0]);
 }

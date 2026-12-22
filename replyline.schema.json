@@ -146,6 +146,11 @@
           "active": {
             "default": true,
             "type": "boolean"
+          },
+          "context": {
+            "default": false,
+            "description": "called before every AI answer and given to the model, instead of leaving the call to it",
+            "type": "boolean"
           }
         },
         "required": [

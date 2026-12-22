@@ -21,9 +21,19 @@ function cloudflare() {
   if (!config.cloudflareAccountId || !token) throw new ModelSetupError("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN to use Cloudflare Workers AI.");
   return { token, url: `${config.cloudflareApiUrl}/accounts/${config.cloudflareAccountId}/ai` };
 }
+/** Where Workers AI departs from the OpenAI protocol. */
+const workersAiFetch: typeof fetch = (url, init) => {
+  if (typeof init?.body !== "string") return fetch(url, init);
+  const body = JSON.parse(init.body);
+  // It rejects the null content of a message that only calls tools.
+  for (const m of body.messages ?? []) m.content ??= "";
+  // Its open models think anyway with an effort of "none"; their chat template has the real switch.
+  if (body.reasoning_effort === "none") { delete body.reasoning_effort; body.chat_template_kwargs = { enable_thinking: false }; }
+  return fetch(url, { ...init, body: JSON.stringify(body) });
+};
 const loadCloudflare = lazy(async () => {
   const { url, token } = cloudflare();
-  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare" });
+  return (await import("@ai-sdk/openai")).createOpenAI({ baseURL: `${url}/v1`, apiKey: token, name: "cloudflare", fetch: workersAiFetch });
 });
 
 /** The configuration cannot work as it is: retrying does not help. */
@@ -85,7 +95,7 @@ export async function complete(system: string, messages: ModelMessage[], name?: 
   await assertBudget();
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel(name)]);
   // The effort is set for the answering model; another one keeps its own default.
-  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name ? "" : undefined) });
+  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name && name !== config.llmModel ? "" : undefined) });
   await recordUsage("chat", { input: totalUsage.inputTokens, output: totalUsage.outputTokens });
   return text.trim();
 }
@@ -117,7 +127,8 @@ export async function embed(texts: string[]): Promise<number[][]> {
   const { embeddings, usage } = await embedMany({
     model: provider.embedding(config.embeddingModel), values: texts, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
   });
-  await recordUsage("embedding", { input: usage?.tokens });
+  // Some providers do not report what an embedding used.
+  await recordUsage("embedding", { input: usage?.tokens || texts.reduce((n, t) => n + Math.ceil(t.length / 4), 0) });
   for (const e of embeddings) if (e.length !== config.embeddingDim) throw new Error(`The model returned ${e.length}-dimension vectors but EMBEDDING_DIM is ${config.embeddingDim}.`);
   return embeddings;
 }
