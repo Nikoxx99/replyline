@@ -254,7 +254,15 @@ export const normalize = (s: string) => stripAccents(s.replace(/([0-9])\uFE0F?\u
 
 const wordIn = (word: string, text: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
 
-/** Index of the option the customer picked: by number, by label (also a cut button title) or by keyword. */
+const NEGATION = /(^| )(no|not|never|cannot|(?:do|ca|wo|is|does|did)n['’]?t|sin|nunca|jamas|tampoco|nao|sem)( |$)/;
+const UNSURE = /^(?:no (?:lo )?se|nose|not sure|(?:i )?don['’]?t know|(?:eu )?nao sei)( |$)/;
+const COURTESY = /(^| )(?:por favor|(?:muchas )?gracias|por ahora|claro(?: que)?|please|thank(?:s| you)|for now|(?:muito )?obrigad[oa]|por enquanto)(?= |$)/g;
+
+/**
+ * Index of the option the customer picked: by number, by label (also a cut button title) or by keyword.
+ * A sentence that only mentions an option is not a pick when it denies it ("I don't feel good" is not "Good"), and a
+ * bare yes or no counts only on its own ("no problem, I'll be there" is not "No").
+ */
 export function matchOption(reply: string, options: { label: string; match?: string[] }[]): number | null {
   const r = normalize(reply);
   if (!r) return null;
@@ -262,10 +270,16 @@ export function matchOption(reply: string, options: { label: string; match?: str
   if (num) { const i = Number(num[1]) - 1; return i >= 0 && i < options.length ? i : null; }
   const exact = options.findIndex((o) => normalize(o.label) === r || normalize(o.label.slice(0, 20)) === r);
   if (exact >= 0) return exact;
+  const plain = (t: string) => t.replace(/[^\p{L}\p{N}'’]+/gu, " ");
+  const words = plain(r);
+  if (UNSURE.test(words)) return null;
+  const alone = words.replace(COURTESY, " ").trim().split(/\s+/).length <= 2;
+  const denied = NEGATION.test(words);
   const hits = new Set<number>();
   options.forEach((o, i) => {
-    if (o.match?.some((m) => wordIn(normalize(m), r))) hits.add(i);
-    const label = normalize(o.label);
+    const label = normalize(o.label), terms = (o.match ?? []).map(normalize);
+    if (denied && ![label, ...terms].some((t) => NEGATION.test(plain(t)))) return;
+    if (terms.some((t) => (t.length > 3 || alone) && wordIn(t, r))) hits.add(i);
     if (label.length >= 4 && wordIn(label, r)) hits.add(i);
   });
   return hits.size === 1 ? [...hits][0] : null;
@@ -443,6 +457,16 @@ export const isTriggered = (flow: Flow, message: string) => {
   const m = stripAccents(message.slice(0, 5_000)).replace(/\s+/g, " ");
   return flow.triggers.some((t) => { try { return new RegExp(t, "u").test(m); } catch { return false; } });
 };
+/**
+ * Whether a message is a complete answer by itself (a menu pick, a value the flow asked for, a keyword or a trigger),
+ * so there is no point in waiting for the rest of a burst.
+ */
+export function isCompleteReply(flows: Flow[], session: Pick<Session, "flow_id" | "node" | "mode"> | null, message: string): boolean {
+  if (flows.some((f) => isKeyword(f, message) || isTriggered(f, message))) return true;
+  const node = session?.mode === "flow" ? flows.find((f) => f.id === session.flow_id)?.nodes[session.node] : undefined;
+  if (node?.type === "menu") return matchOption(message, node.options) !== null;
+  return node?.type === "ask" && node.validate !== "text" && extract(message, node.validate) === message.trim();
+}
 /** Channels where Chatwoot turns input_select into native buttons or lists. */
 const BUTTON_CHANNELS = new Set(["Channel::Whatsapp", "Channel::WebWidget", "Channel::Telegram", "Channel::FacebookPage"]);
 export const channelHasButtons = (channel?: string) => !!channel && BUTTON_CHANNELS.has(channel);

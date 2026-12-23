@@ -298,7 +298,7 @@ replyline config schema -o replyline.schema.json                # JSON Schema fo
 
 ## What it does with each message
 
-- **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message.
+- **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message. A menu pick, a keyword or a trigger is a whole answer: `--quick-reply-seconds 1` answers those sooner, so the general wait can be longer for people who type in pieces.
 - **Voice notes.** They are transcribed (OpenAI `gpt-transcribe` by default, or Whisper on Cloudflare) and treated as text: `[Voice note] ...`.
 - **Images.** The answering model (or `IMAGE_MODEL`) describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
 - **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
@@ -391,7 +391,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `db migrate` | Creates or updates the tables and encrypts plain-text secrets |
 | `secrets generate-key / public-key / status / encrypt / rotate` | Manages the encryption key and the stored secrets |
 | `tenant create <slug> -n <name> [--language]` | New tenant with its own knowledge |
-| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--handoff-message`, `--takeover-note`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--only-contacts`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
+| `tenant edit <slug>` | Changes Chatwoot, token, instructions, `--language`, `--burst-seconds`, `--quick-reply-seconds`, `--handoff-message`, `--takeover-note`, handoff routing (`--handoff-team`, `--handoff-labels`, `--handoff-priority`), `--inboxes`, `--only-contacts`, `--skip-labels`, `--no-human-takeover`, `--max-bot-turns` |
 | `tenant api-key <slug>` | Creates the key for the HTTP API channel |
 | `chatwoot connect <slug> --url --account [--inboxes] [--base-url] [--allow-local]` | Creates or updates the bot in Chatwoot, assigns the chosen inboxes and stores its token and signing secret |
 | `chatwoot status <slug>` | Which inboxes have the bot |

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getTenant, getTenantById, TenantNotFoundError, type Tenant } from "../core/tenants.js";
 import { clean, commitTurn, logEvent, saveMessage } from "../core/conversations.js";
 import { safeEqual } from "../core/secrets.js";
-import { isTriggered, saveSession, type Flow } from "../core/flows.js";
+import { isCompleteReply, isTriggered, saveSession, type Flow, type Session } from "../core/flows.js";
 import {
   claimTurn, finishTurn, forgetClaim, holdLease, inProgress, isStopping, queueStats, recordReceipt, retryLater,
   type TurnContext, type TurnJob,
@@ -37,6 +37,22 @@ export const burstSecondsFor = (tenant: Tenant) => {
   const own = tenant.settings?.burst_seconds;
   return own !== undefined && Number.isFinite(Number(own)) ? Number(own) : config.burstSeconds;
 };
+
+/**
+ * How long this message waits for the rest of its burst. With `quick_reply_seconds`, a menu pick, a keyword or a
+ * trigger waits only that: it is a whole answer, so the general wait can be long enough for people who type in pieces.
+ */
+async function burstWait(tenant: Tenant, conversationId: number, text: string): Promise<number> {
+  const burst = burstSecondsFor(tenant), own = tenant.settings?.quick_reply_seconds;
+  const quick = own === undefined || own === null ? NaN : Number(own);
+  if (!text || !(quick >= 0 && quick < burst)) return burst;
+  const { rows: [r] } = await query<{ flows: Flow[]; session: Pick<Session, "flow_id" | "node" | "mode"> | null }>(
+    `SELECT (SELECT coalesce(json_agg(definition ORDER BY flow_id), '[]'::json) FROM flows WHERE tenant_id=$1 AND active) AS flows,
+       (SELECT row_to_json(s) FROM (SELECT flow_id, node, mode FROM flow_sessions WHERE tenant_id=$1 AND conversation_id=$2) s) AS session`,
+    [tenant.id, conversationId],
+  );
+  return isCompleteReply(r.flows, r.session, text) ? quick : burst;
+}
 
 const numbers = (v: unknown) => (Array.isArray(v) ? v.map(Number).filter(Number.isFinite) : undefined);
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
@@ -225,7 +241,7 @@ export async function receive(tenant: Tenant, payload: any, client?: Channel): P
     // Insert the message and schedule/bump its turn atomically; duplicate message ids no-op both. Each message
     // postpones the answer by the burst wait, up to a limit from the first one, so a customer who keeps writing
     // still gets an answer (R26). A message that arrives while a turn runs starts the next burst.
-    const burst = burstSecondsFor(tenant);
+    const burst = await burstWait(tenant, conversationId, attachments.length ? "" : typed);
     const { rows: [row] } = await query<{ id: string | null; version: number | null; wait: number | null }>(
       `WITH ins AS (
          INSERT INTO messages (tenant_id, conversation_id, chatwoot_message_id, role, content, handled, attachments)

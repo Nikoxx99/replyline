@@ -296,6 +296,10 @@ test("messages the business starts: once, never on top of the customer, and the 
   assert.equal(sent.length, 1);
   assert.match(sent[0].body.content, /3 pm/);
   assert.equal(sent[0].body.content_attributes.items.length, 2);
+  // Halfway through a flow, another message would replace the question: it waits longer than for a plain chat.
+  const minutesAgo = (m: number) => query("UPDATE messages SET created_at = now() - make_interval(mins => $2) WHERE tenant_id=$1 AND conversation_id=130 AND role='customer'", [tenant.id, m]);
+  await minutesAgo(5);
+  assert.equal((await post({ id: "mid", conversation_id: 130, text: "hi" })).body.why, "customer_writing");
   await handleEvent(tenant, wa(130, "1"));
   assert.equal(calls.filter((c) => c.url.endsWith("/messages")).at(-1)!.body.content, "Noted: Yes for 3 pm.");
   // Past 24 hours WhatsApp takes only a template.
@@ -307,6 +311,22 @@ test("messages the business starts: once, never on top of the customer, and the 
   assert.equal((await post({ id: "c", conversation_id: 130, text: "hi", window_hours: 48 })).body.why, "human_handling");
   assert.equal((await post({ id: "c", conversation_id: 130, text: "hi", window_hours: 48, when_human: "send" })).body.result, "sent");
   await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='reminder'", [tenant.id]);
+});
+
+test("a menu pick is answered sooner than a sentence that may go on", async () => {
+  const { flow } = checkFlow({ id: "quick", start: "m", keywords: ["options"], nodes: { m: { type: "menu", text: "Pick", options: [{ label: "Orders", next: "e" }] }, e: { type: "end", text: "Your orders" } } });
+  await saveFlow(tenant.id, flow!);
+  const before = tenant.settings?.burst_seconds;
+  await updateSettings(slug, { burst_seconds: 1.5, quick_reply_seconds: 0 });
+  await refresh();
+  const took = async (text: string) => { const t = Date.now(); await handleEvent(tenant, wa(135, text)); return Date.now() - t; };
+  assert.ok((await took("options")) < 1_200);
+  assert.ok((await took("1")) < 1_200);
+  assert.equal(replies(135).at(-1)!.body.content, "Your orders");
+  assert.ok((await took("do you ship to Canada?")) >= 1_400);
+  await updateSettings(slug, { burst_seconds: before ?? null, quick_reply_seconds: null });
+  await query("DELETE FROM flows WHERE tenant_id=$1 AND flow_id='quick'", [tenant.id]);
+  await refresh();
 });
 
 test("an entry flow can answer the first question right away and show the menu only for a greeting", async () => {

@@ -36,6 +36,8 @@ export class OutboundError extends Error {}
 
 /** A customer who wrote this recently is in the middle of something. */
 const QUIET_SECONDS = 120;
+/** And one halfway through a flow gets longer: the message would replace the question they are answering. */
+const FLOW_QUIET_SECONDS = 600;
 
 export function sendOutbound(tenant: Tenant, input: OutboundInput, channel: Channel): Promise<OutboundResult> {
   const id = input.conversation_id, key = `out:${input.id}`;
@@ -51,7 +53,8 @@ export function sendOutbound(tenant: Tenant, input: OutboundInput, channel: Chan
     // Only conversations a customer started: an id typed by mistake must not reach a stranger.
     if (!s.known) throw new OutboundError(`conversation ${id} is unknown to this tenant`);
     if (s.sent) return { result: "duplicate" };
-    if (s.busy || turn.burst.length || (s.idle !== null && s.idle < QUIET_SECONDS)) return { result: "skipped", why: "customer_writing" };
+    const quiet = turn.session?.mode === "flow" ? FLOW_QUIET_SECONDS : QUIET_SECONDS;
+    if (s.busy || turn.burst.length || (s.idle !== null && s.idle < quiet)) return { result: "skipped", why: "customer_writing" };
 
     const now = await channel.state?.(id);
     const human = now?.status ? now.status === "open" || now.status === "snoozed" : s.human;
