@@ -90,6 +90,14 @@ export function isModelOutage(e: any): boolean {
   return err?.isRetryable === true;
 }
 
+/**
+ * Open models leak their inner channels into the answer: Gemma writes "<|channel>thought ... <channel|>" now and then
+ * even with thinking off, others "<think>". None of it is for the customer; a block that never closes hides the rest.
+ */
+export const visibleText = (text: string) =>
+  text.replace(/<\|(channel|tool_call|tool_response)>[\s\S]*?(?:<\1\|>|$)/g, "").replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "")
+    .replace(/<\|?(?:channel|tool_call|tool_response|turn|think)\|?>|<\/think>/g, "").trim();
+
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[], name?: string): Promise<string> {
   await assertBudget();
@@ -97,7 +105,7 @@ export async function complete(system: string, messages: ModelMessage[], name?: 
   // The effort is set for the answering model; another one keeps its own default.
   const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name && name !== config.llmModel ? "" : undefined) });
   await recordUsage("chat", { input: totalUsage.inputTokens, output: totalUsage.outputTokens });
-  return text.trim();
+  return visibleText(text);
 }
 
 /** Generates the agent's reply, letting it use tools for a few steps. */
@@ -112,7 +120,7 @@ export async function respond(system: string, messages: ModelMessage[], tools: T
   await recordUsage("chat", { input: result.totalUsage.inputTokens, output: result.totalUsage.outputTokens });
   const trace: ToolTrace[] = [];
   for (const step of result.steps) for (const r of step.toolResults as any[]) trace.push({ name: r.toolName, input: r.input, output: r.output });
-  return { text: result.text.trim(), tools: trace, cutShort: result.finishReason === "length" };
+  return { text: visibleText(result.text), tools: trace, cutShort: result.finishReason === "length" };
 }
 
 export async function embed(texts: string[]): Promise<number[][]> {

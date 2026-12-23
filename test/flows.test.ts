@@ -3,8 +3,9 @@ import "./env.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { checkFlow, extract, flowJsonSchema, matchOption, render, stepFlow, type Flow, type FlowDeps, type Session } from "../src/core/flows.js";
+import { checkFlow, extract, flowJsonSchema, isCompleteReply, matchOption, render, stepFlow, type Flow, type FlowDeps, type Session } from "../src/core/flows.js";
 import { parseHandoff } from "../src/core/agent.js";
+import { visibleText } from "../src/core/llm.js";
 
 const example = JSON.parse(readFileSync("examples/flows/support.json", "utf8"));
 const ctx = { conversation: { id: 1 }, contact: { name: "Ana" } };
@@ -27,6 +28,44 @@ test("matches menu replies by number, label, cut button title, keyword and emoji
   assert.equal(matchOption("hello there", options), null);
   // Two options match: ambiguous, so none.
   assert.equal(matchOption("tracking or a human", options), null);
+});
+
+test("a sentence that denies an option, or doubts, does not pick it", () => {
+  const mood = [{ label: "Very good" }, { label: "Bien" }, { label: "Sad" }];
+  assert.equal(matchOption("no me siento bien", mood), null);
+  assert.equal(matchOption("me siento bien", mood), 1);
+  assert.equal(matchOption("I'm not very good", mood), null);
+  assert.equal(matchOption("I don't feel very good", mood), null);
+  const visit = [{ label: "Confirmo", match: ["si", "yes"] }, { label: "No podré asistir", match: ["no", "cancelar"] }];
+  for (const [said, pick] of [
+    ["si", 0], ["Sí, claro", 0], ["si por favor", 0], ["yes please", 0], ["no", 1], ["No, gracias", 1], ["no por ahora", 1], ["No podré asistir", 1], ["cancelar la cita", 1],
+    ["no hay problema, ahí estaré", null], ["no sé, ¿a qué hora es?", null], ["no sé", null], ["si puedo ir más tarde?", null], ["not sure", null],
+  ] as const) assert.equal(matchOption(said, visit), pick, said);
+  const signs = [{ label: "No, ninguno", match: ["no", "ninguno"] }, { label: "Sí, alguno", match: ["si"] }];
+  assert.equal(matchOption("no tengo ninguno de esos", signs), 0);
+  assert.equal(matchOption("no lo sé", signs), null);
+  assert.equal(matchOption("ningún síntoma", [{ label: "Report", match: ["sintoma"] }]), null);
+  const consent = [{ label: "Autorizo" }, { label: "No autorizo" }];
+  assert.equal(matchOption("todavía no autorizo", consent), 1);
+});
+
+test("tells a whole answer from the start of a burst", () => {
+  const { flow } = checkFlow({ id: "whole", start: "m", keywords: ["menu"], triggers: ["chest pain"], nodes: {
+    m: { type: "menu", text: "Pick", options: [{ label: "Orders", next: "n" }] }, n: { type: "ask", text: "How many?", var: "n", validate: "number", next: "t" },
+    t: { type: "ask", text: "Why?", var: "t", next: "m" } } });
+  const at = (node: string, mode: "flow" | "agent" = "flow") => ({ flow_id: "whole", node, mode });
+  assert.ok(isCompleteReply([flow!], null, "Menu") && isCompleteReply([flow!], at("t", "agent"), "I have chest pain"));
+  assert.ok(isCompleteReply([flow!], at("m"), "1") && isCompleteReply([flow!], at("n"), "12"));
+  assert.ok(!isCompleteReply([flow!], at("m"), "hello") && !isCompleteReply([flow!], at("n"), "12 or so") && !isCompleteReply([flow!], at("t"), "because"));
+  assert.ok(!isCompleteReply([flow!], at("m", "agent"), "1") && !isCompleteReply([flow!], null, "1"));
+});
+
+test("a model's inner channels never reach the customer", () => {
+  assert.equal(visibleText("<|channel>thoughtthought\n<channel|>¡Registrado! 5 < 6"), "¡Registrado! 5 < 6");
+  assert.equal(visibleText("<|channel>thought\nlet me see<channel|>Hi<|channel>thought<channel|>"), "Hi");
+  assert.equal(visibleText("<think>hmm</think>\nHello"), "Hello");
+  assert.equal(visibleText("Hello <|tool_call>call:x{}<tool_call|>"), "Hello");
+  assert.equal(visibleText("<|channel>thought\nI never close"), "");
 });
 
 test("extracts typed values from free text", () => {
