@@ -254,7 +254,7 @@ export const normalize = (s: string) => stripAccents(s.replace(/([0-9])\uFE0F?\u
 
 const wordIn = (word: string, text: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "u").test(text);
 
-const NEGATION = /(^| )(no|not|never|cannot|(?:do|ca|wo|is|does|did)n['’]?t|sin|nunca|jamas|tampoco|nao|sem)( |$)/;
+const NEGATION = /(^| )(no|not|never|cannot|(?:do|ca|wo|is|does|did)n['’]?t|sin|nunca|jamas|tampoco|ningun[oa]?|none|nao|sem|nenhuma?)( |$)/;
 const UNSURE = /^(?:no (?:lo )?se|nose|not sure|(?:i )?don['’]?t know|(?:eu )?nao sei)( |$)/;
 const COURTESY = /(^| )(?:por favor|(?:muchas )?gracias|por ahora|claro(?: que)?|please|thank(?:s| you)|for now|(?:muito )?obrigad[oa]|por enquanto)(?= |$)/g;
 

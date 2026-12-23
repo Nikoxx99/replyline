@@ -44,6 +44,7 @@ test("a sentence that denies an option, or doubts, does not pick it", () => {
   const signs = [{ label: "No, ninguno", match: ["no", "ninguno"] }, { label: "Sí, alguno", match: ["si"] }];
   assert.equal(matchOption("no tengo ninguno de esos", signs), 0);
   assert.equal(matchOption("no lo sé", signs), null);
+  assert.equal(matchOption("ningún síntoma", [{ label: "Report", match: ["sintoma"] }]), null);
   const consent = [{ label: "Autorizo" }, { label: "No autorizo" }];
   assert.equal(matchOption("todavía no autorizo", consent), 1);
 });
