@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { closeDb, migrate, query } from "../src/core/db.js";
 import { createTenant, getTenant, updateSettings, rotatePanelToken, setSearchLanguage, type Tenant } from "../src/core/tenants.js";
-import { addDocument, listDocuments, search, upsertDocument, updateDocument } from "../src/core/knowledge.js";
+import { addDocument, listDocuments, recall, search, searchWords, upsertDocument, updateDocument } from "../src/core/knowledge.js";
 import { loadFile, crawl } from "../src/core/ingest.js";
 import { answer, DEFAULT_HANDOFF_MESSAGE } from "../src/core/agent.js";
 import { addTool, runTool, getTool } from "../src/core/tools.js";
@@ -79,6 +79,7 @@ test("migrates and creates the tenant with its secrets encrypted", async () => {
   // Leftovers from an interrupted run were encrypted with another run's key.
   await query("DELETE FROM tenants WHERE slug LIKE 'test-%' OR slug LIKE 'prueba-%'");
   tenant = await createTenant({ slug, name: "Example Store", chatwootUrl: mock, accountId: 1, botToken: "tok123", systemPrompt: "Be friendly." });
+  tenant = await updateSettings(slug, { whole_knowledge_bytes: 0 });
   assert.equal(tenant.slug, slug);
   assert.equal(tenant.chatwoot_bot_token, "tok123");
   assert.match(tenant.webhook_secret, /^[0-9a-f]{36}$/);
@@ -111,6 +112,51 @@ test("loads knowledge from Markdown, Word, PDF and the web without duplicates", 
   assert.equal(hits[0].title, "Warranty");
   const pdfHits = await search(tenant.id, "returns within 15 days");
   assert.equal(pdfHits[0].title, "returns.pdf");
+});
+
+test("search follows the question when the customer changes the subject, and the conversation still helps", async () => {
+  const t = await createTenant({ slug: "test-recall", name: "Recall" });
+  t.settings = { ...t.settings, whole_knowledge_bytes: 0 };
+  await addDocument(t.id, { title: "Oven", content: "The oven bakes bread and pizza at 250 degrees." });
+  await addDocument(t.id, { title: "Oven care", content: "Clean the oven after you bake bread or pizza." });
+  await addDocument(t.id, { title: "Parking", content: "Free parking behind the building for visitors." });
+  const before = "my oven bakes bread and pizza too fast, how do I clean the oven after I bake bread";
+  assert.equal((await search(t.id, "where is the parking", 5, before))[0].title, "Parking");
+  assert.match((await search(t.id, "and how long does it take?", 5, before))[0].title, /^Oven/);
+  // Every one of these words but one is missing from the document.
+  const { rows } = await query(
+    `SELECT count(*)::int AS n FROM chunks WHERE tenant_id=$1 AND tsv @@ replace(plainto_tsquery('simple', $2)::text, '&', '|')::tsquery`,
+    [t.id, "¿parking? it's a \\ & | ! :* <-> 'quote' (x"]);
+  assert.equal(rows[0].n, 1);
+  await search(t.id, "¿parking? it's a \\ & | ! :* <-> 'quote' (x");
+  assert.deepEqual((await search(t.id, "¿?")).length, 3, "a question without words still ranks by meaning");
+});
+
+test("full text keeps the codes and the longest words of a long message", () => {
+  assert.equal(searchWords("Where is  order A4 order"), "where is order a4");
+  const words = searchWords(`${Array.from({ length: 200 }, (_, i) => "ab" + "c".repeat(i % 7) + String.fromCharCode(97 + (i % 26))).join(" ")} refrigerator A4`).split(" ");
+  assert.equal(words.length, 32);
+  assert.deepEqual(words.slice(0, 2), ["a4", "refrigerator"]);
+});
+
+test("a small knowledge base goes whole into the answer, and a large one is searched", async () => {
+  const t = await createTenant({ slug: "test-whole", name: "Whole" });
+  const other = await createTenant({ slug: "test-whole-other", name: "Other" });
+  await addDocument(other.id, { title: "Foreign", content: "Belongs to another tenant." });
+  for (let i = 1; i <= 8; i++) await addDocument(t.id, { title: `Doc ${i}`, content: `Fact number ${i}.` });
+  const off = await addDocument(t.id, { title: "Retired", content: "Old fact." });
+  await updateDocument(t.id, off.id, { active: false });
+  const all = await recall(t, "anything");
+  assert.equal(all.whole, true);
+  assert.deepEqual(all.hits.map((h) => h.title).sort(), Array.from({ length: 8 }, (_, i) => `Doc ${i + 1}`));
+  const size = all.hits.reduce((n, h) => n + Buffer.byteLength(h.title + h.content), 0);
+  const limit = (n: number | null) => updateSettings(t.slug, { whole_knowledge_bytes: n });
+  assert.equal((await recall(await limit(size), "fact")).whole, true, "the limit is included");
+  const searched = await recall(await limit(size - 1), "fact");
+  assert.equal(searched.whole, false);
+  assert.equal(searched.hits.length, 5);
+  assert.equal((await recall(await limit(0), "fact")).whole, false);
+  assert.equal((await recall(await limit(null), "fact")).whole, true, "without its own limit it follows the installation");
 });
 
 test("the search language is per tenant and reindexes the knowledge", async () => {

@@ -176,10 +176,12 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(Boolean(v.json), { name: t.name, slug: t.slug, webhook }, () => console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${webhook}`));
   },
   "tenant edit": async ({ args }) => {
-    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns");
+    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns whole-knowledge");
     const slug = need(p, 0, "slug"), burst = numOpt(v["burst-seconds"]), quick = v["quick-reply-seconds"] === "none" ? null : numOpt(v["quick-reply-seconds"]);
     if (burst !== undefined && !(burst >= 0 && burst <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
     if (typeof quick === "number" && !(quick >= 0 && quick <= 60)) throw new Error("--quick-reply-seconds goes from 0 to 60, or none.");
+    const whole = v["whole-knowledge"] === "default" ? null : numOpt(v["whole-knowledge"]);
+    if (typeof whole === "number" && !(whole >= 0)) throw new Error("--whole-knowledge takes a size in bytes, 0 to always search, or default.");
     if (v["handoff-priority"] && !["urgent", "high", "medium", "low", "none"].includes(v["handoff-priority"])) throw new Error("--handoff-priority: urgent, high, medium, low or none.");
     let t = await updateTenant(slug, { name: v.name, chatwoot_url: v["chatwoot-url"], chatwoot_account_id: numOpt(v.account), chatwoot_bot_token: v["bot-token"], system_prompt: v.instructions ? readFileSync(v.instructions, "utf8") : undefined });
     const clr = (x?: string, none = "none") => (x === undefined ? undefined : x === none ? null : x);
@@ -199,6 +201,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       skip_labels: list(clr(v["skip-labels"]) ?? undefined) ?? (v["skip-labels"] === "none" ? null : undefined),
       only_contacts: phones(v["only-contacts"]),
       max_bot_turns: numOpt(v["max-bot-turns"]), human_takeover: v["no-human-takeover"] ? false : v["human-takeover"] ? null : undefined,
+      whole_knowledge_bytes: whole,
     };
     if (Object.values(settings).some((x) => x !== undefined)) t = await updateSettings(slug, settings);
     if (v.language) t = await setSearchLanguage(slug, v.language);

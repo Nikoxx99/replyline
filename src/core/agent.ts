@@ -1,6 +1,6 @@
 // The agent: searches the tenant's knowledge, calls tools, and answers or hands off to a human.
 import { complete, respond, type ChatMessage, type ToolTrace } from "./llm.js";
-import { search, type SearchHit } from "./knowledge.js";
+import { recall, type SearchHit } from "./knowledge.js";
 import { claimRegex, listTools, runTool, toToolSet, type AgentTool, type ToolContext, type ToolRunner } from "./tools.js";
 import { withTenant } from "./budget.js";
 import type { Tenant } from "./tenants.js";
@@ -8,8 +8,8 @@ import type { Tenant } from "./tenants.js";
 export const HANDOFF_CATEGORIES = ["no_info", "asked_for_human", "complaint", "payment", "upset", "other"] as const;
 export type HandoffCategory = (typeof HANDOFF_CATEGORIES)[number];
 export type AgentReply =
-  | { kind: "answer"; text: string; sources: SearchHit[]; tools: ToolTrace[] }
-  | { kind: "handoff"; reason: string; category: HandoffCategory; text: string; sources: SearchHit[]; tools: ToolTrace[] };
+  | { kind: "answer"; text: string; sources: SearchHit[]; whole: boolean; tools: ToolTrace[] }
+  | { kind: "handoff"; reason: string; category: HandoffCategory; text: string; sources: SearchHit[]; whole: boolean; tools: ToolTrace[] };
 export type AnswerOptions = {
   /** Extra instructions for this conversation (a flow's agent node). */
   instructions?: string;
@@ -93,18 +93,16 @@ Otherwise write` : "You cannot do it at this point. Write"} the answer for the c
 
 export const answer = (tenant: Tenant, history: ChatMessage[], question: string, opts: AnswerOptions = {}): Promise<AgentReply> =>
   withTenant(tenant, async () => {
-    // Search with the question plus a bit of history, so "and how much is it?" makes sense.
     const recent = history.map((m) => ({ ...m, content: m.content.slice(-4_000) }));
     const current = question.slice(-20_000);
     const lastUser = recent.filter((m) => m.role === "user").slice(-2).map((m) => m.content).join(" ");
-    const q = `${lastUser} ${current}`.trim();
     const run: ToolRunner = opts.run ?? ((t, input) => runTool(t, input, opts.tool));
     const loadTools = async () => {
       const all = opts.tools ?? (await listTools(tenant.id, true));
       const live = await Promise.all(all.filter((t) => t.context).map(async (t) => ({ name: t.name, description: t.description, result: await run(t, {}) })));
       return { tools: all.filter((t) => !t.context), live };
     };
-    const [hits, { tools, live }] = await Promise.all([search(tenant.id, q), loadTools()]);
+    const [{ hits, whole }, { tools, live }] = await Promise.all([recall(tenant, current, lastUser), loadTools()]);
     const system = buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions, live);
     const messages: ChatMessage[] = [...recent, { role: "user", content: current }];
     const toolSet = toToolSet(tools, opts.tool, run);
@@ -127,11 +125,11 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
         ? "the model used up MAX_OUTPUT_TOKENS before writing an answer" : "the model returned no answer" };
       // The business's own message wins; otherwise the one the model wrote in the customer's language.
       return {
-        kind: "handoff", category: h.category, reason: h.reason, sources: hits, tools: trace,
+        kind: "handoff", category: h.category, reason: h.reason, sources: hits, whole, tools: trace,
         text: (tenant.settings?.handoff_message as string | undefined) ?? (handoff?.message || DEFAULT_HANDOFF_MESSAGE),
       };
     }
-    return { kind: "answer", text, sources: hits, tools: trace };
+    return { kind: "answer", text, sources: hits, whole, tools: trace };
   });
 
 const CLASSIFY_PROMPT = "CLASSIFY_OPTION\nA customer was shown a menu and replied with free text. Decide which option they mean.\nReply ONLY with the option number, or 0 when none clearly fits.";

@@ -35,6 +35,8 @@ export const config = {
   cohereApiUrl: env("COHERE_API_URL", "https://api.cohere.com/v2"),
   defaultTenant: process.env.REPLYLINE_TENANT,
   topK: num("RAG_TOP_K", 5),
+  /** A knowledge base up to this size goes whole into every answer, so nothing is left for search to miss. 0 = always search. */
+  wholeKnowledgeBytes: num("WHOLE_KNOWLEDGE_BYTES", 12_000),
   historyMessages: num("HISTORY_MESSAGES", 12),
   learnOnResolve: env("LEARN_ON_RESOLVE", "true") === "true",
   /** Seconds to wait for the customer to finish typing before replying. 0 = reply to every message. */

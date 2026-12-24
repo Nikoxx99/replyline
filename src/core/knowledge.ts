@@ -4,6 +4,7 @@ import { getByPrefix, query, toVector, withTx } from "./db.js";
 import { BudgetExceededError } from "./budget.js";
 import { embed } from "./llm.js";
 import { config } from "./config.js";
+import type { Tenant } from "./tenants.js";
 
 export type Document = {
   id: string; title: string; content: string; source: string; source_ref: string | null;
@@ -16,17 +17,26 @@ export type SearchHit = { document_id: string; title: string; content: string; s
 const EMBED_CACHE_MAX = Math.max(0, Number(process.env.EMBEDDING_CACHE_MAX ?? 512));
 const queryEmbedCache = new Map<string, { vecText: string; at: number }>();
 
-async function embedQueryCached(tenantId: string, text: string): Promise<string> {
-  if (EMBED_CACHE_MAX <= 0) return toVector((await embed([text]))[0]);
-  const key = `${tenantId}\0${config.embeddingProvider}\0${config.embeddingModel}\0${config.embeddingDim}\0${text.trim().replace(/\s+/g, " ").toLowerCase()}`;
-  const now = Date.now(), hit = queryEmbedCache.get(key);
-  // Refresh recency for LRU.
-  if (hit && now - hit.at < 600_000) { queryEmbedCache.delete(key); queryEmbedCache.set(key, hit); return hit.vecText; }
-  queryEmbedCache.delete(key);
-  const vecText = toVector((await embed([text]))[0]);
-  queryEmbedCache.set(key, { vecText, at: now });
-  if (queryEmbedCache.size > EMBED_CACHE_MAX) queryEmbedCache.delete(queryEmbedCache.keys().next().value!);
-  return vecText;
+/** The vector of each text, asking the provider once for the ones that are not cached. */
+async function embedQueriesCached(tenantId: string, texts: string[]): Promise<string[]> {
+  const now = Date.now();
+  const keys = texts.map((text) => `${tenantId}\0${config.embeddingProvider}\0${config.embeddingModel}\0${config.embeddingDim}\0${text.trim().replace(/\s+/g, " ").toLowerCase()}`);
+  const found = keys.map((key) => {
+    const hit = queryEmbedCache.get(key);
+    queryEmbedCache.delete(key);
+    if (!hit || now - hit.at >= 600_000) return undefined;
+    // Refresh recency for LRU.
+    queryEmbedCache.set(key, hit);
+    return hit.vecText;
+  });
+  const missing = texts.flatMap((_, i) => (found[i] === undefined ? [i] : []));
+  const vecs = await embed(missing.map((i) => texts[i]));
+  missing.forEach((i, n) => {
+    found[i] = toVector(vecs[n]);
+    if (EMBED_CACHE_MAX > 0) queryEmbedCache.set(keys[i], { vecText: found[i]!, at: now });
+    if (queryEmbedCache.size > EMBED_CACHE_MAX) queryEmbedCache.delete(queryEmbedCache.keys().next().value!);
+  });
+  return found as string[];
 }
 
 /** Splits text into chunks of ~maxChars along paragraphs, with some overlap. */
@@ -172,25 +182,45 @@ export async function listDocuments(tenantId: string, opts: { tag?: string; sour
 }
 
 // Adding zero keeps the same order but prevents an approximate index scan on older pgvector.
-const hybridSearchSql = (distance: string) => `WITH vec AS (
-  SELECT c.id, row_number() OVER (ORDER BY ${distance}) AS r
+const nearestSql = (vec: string, exact: boolean) => {
+  const distance = exact ? `(c.embedding <=> ${vec}::vector) + 0` : `c.embedding <=> ${vec}::vector`;
+  return `SELECT c.id, row_number() OVER (ORDER BY ${distance}) AS r
   FROM chunks c JOIN documents d ON d.id=c.document_id AND d.tenant_id=$1
-  WHERE $2::vector IS NOT NULL AND c.tenant_id=$1 AND d.active
-  ORDER BY ${distance} LIMIT 40
+  WHERE ${vec}::vector IS NOT NULL AND c.tenant_id=$1 AND d.active
+  ORDER BY ${distance} LIMIT 40`;
+};
+
+// The question leads. The conversation before it and the words they share only break ties, so a customer who
+// changes the subject is not answered about the previous one. Any shared word counts: a chunk rarely has them all.
+const hybridSearchSql = (exact: boolean) => `WITH vec AS (
+  ${nearestSql("$2", exact)}
+), ctx AS (
+  ${nearestSql("$5", exact)}
 ), txt AS (
   SELECT c.id, row_number() OVER (ORDER BY ts_rank(c.tsv, q) DESC) AS r
   FROM chunks c JOIN documents d ON d.id=c.document_id AND d.tenant_id=$1,
-       LATERAL (SELECT websearch_to_tsquery((SELECT search_language FROM tenants WHERE id=$1), $3) AS q) tsq
+       LATERAL (SELECT replace(plainto_tsquery((SELECT search_language FROM tenants WHERE id=$1), $3)::text, '&', '|')::tsquery AS q) tsq
   WHERE c.tenant_id=$1 AND d.active AND c.tsv @@ q ORDER BY ts_rank(c.tsv, q) DESC LIMIT 40
 ), fused AS (
-  SELECT id, sum(1.0 / (60 + r)) AS score FROM (SELECT * FROM vec UNION ALL SELECT * FROM txt) u GROUP BY id
+  SELECT id, sum(w / (60 + r)) AS score
+  FROM (SELECT id, r, 1.0 AS w FROM vec UNION ALL SELECT id, r, 0.5 FROM ctx UNION ALL SELECT id, r, 0.5 FROM txt) u GROUP BY id
 )
 SELECT c.document_id, d.title, c.content, f.score::float AS score
 FROM fused f JOIN chunks c ON c.id=f.id AND c.tenant_id=$1 JOIN documents d ON d.id=c.document_id AND d.tenant_id=$1
 ORDER BY f.score DESC LIMIT $4`;
 
-const ITERATIVE_SEARCH = hybridSearchSql("c.embedding <=> $2::vector");
-const EXACT_SEARCH = hybridSearchSql("(c.embedding <=> $2::vector) + 0");
+const MAX_WORDS = 32;
+
+/** The words full text looks for. Ranking slows down with each one, so a long message keeps its codes and longest words. */
+export function searchWords(text: string): string {
+  const words = [...new Set(text.toLowerCase().match(/\S+/g) ?? [])];
+  if (words.length <= MAX_WORDS) return words.join(" ");
+  const weight = (w: string) => (/\d/.test(w) ? 1_000 : 0) + Math.min(w.length, 999);
+  return words.sort((a, b) => weight(b) - weight(a)).slice(0, MAX_WORDS).join(" ");
+}
+
+const ITERATIVE_SEARCH = hybridSearchSql(false);
+const EXACT_SEARCH = hybridSearchSql(true);
 let iterativeScan: boolean | undefined;
 
 async function supportsIterativeScan(c: PoolClient) {
@@ -204,15 +234,18 @@ async function supportsIterativeScan(c: PoolClient) {
 
 /**
  * Hybrid search: combines vector similarity and full-text search (in the tenant's search language)
- * with Reciprocal Rank Fusion. Only active documents count.
+ * with Reciprocal Rank Fusion. Only active documents count. `before` is what the customer said earlier,
+ * so "and how much is it?" makes sense.
  */
-export async function search(tenantId: string, text: string, k = config.topK): Promise<SearchHit[]> {
-  const vecText = await embedQueryCached(tenantId, text.slice(-8_000)).catch((e) => {
+export async function search(tenantId: string, text: string, k = config.topK, before = ""): Promise<SearchHit[]> {
+  const asked = text.slice(-8_000);
+  const queries = before.trim() ? [asked, `${before} ${text}`.trim().slice(-8_000)] : [asked];
+  const [vecText, ctxText = null] = await embedQueriesCached(tenantId, queries).catch((e) => {
     if (e instanceof BudgetExceededError) throw e;
     console.warn("[search] embedding unavailable, using full text:", e.name);
-    return null;
+    return [null];
   });
-  const values = [tenantId, vecText, text, k];
+  const values = [tenantId, vecText, searchWords(asked), k, ctxText];
   const { rows } = vecText === null
     ? await query<SearchHit>(EXACT_SEARCH, values)
     : await withTx(async (c) => {
@@ -222,10 +255,30 @@ export async function search(tenantId: string, text: string, k = config.topK): P
         await c.query("SET LOCAL hnsw.iterative_scan = strict_order; SET LOCAL hnsw.ef_search = 100");
       }
       return c.query<SearchHit>({
-        name: iterative ? "replyline_hybrid_iterative" : "replyline_hybrid_exact",
+        name: iterative ? "replyline_search_iterative" : "replyline_search_exact",
         text: iterative ? ITERATIVE_SEARCH : EXACT_SEARCH, values,
       });
     });
   // Strip redundant leading "<title>\n" stored for indexing so the prompt does not repeat each title twice.
   return rows.map((h) => h.content.startsWith(`${h.title}\n`) ? { ...h, content: h.content.slice(h.title.length + 1) } : h);
+}
+
+/** The tenant's own limit (0 = always search) or the installation's. */
+export const wholeKnowledgeBytes = (tenant: Pick<Tenant, "settings">): number =>
+  Number(tenant.settings?.whole_knowledge_bytes ?? config.wholeKnowledgeBytes);
+
+/** What the agent reads before it answers: the whole knowledge base when it is small, or the chunks search finds. */
+export async function recall(tenant: Tenant, question: string, before = ""): Promise<{ hits: SearchHit[]; whole: boolean }> {
+  const max = wholeKnowledgeBytes(tenant);
+  if (max > 0) {
+    const { rows } = await query<SearchHit>(
+      `SELECT id AS document_id, title, content, 1::float AS score FROM documents
+       WHERE tenant_id=$1 AND active
+         AND (SELECT sum(octet_length(title) + octet_length(content)) FROM documents WHERE tenant_id=$1 AND active) <= $2
+       ORDER BY created_at, id`,
+      [tenant.id, max],
+    );
+    if (rows.length) return { hits: rows, whole: true };
+  }
+  return { hits: await search(tenant.id, question, config.topK, before), whole: false };
 }
