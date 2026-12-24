@@ -21,6 +21,8 @@ process.env.OPENAI_API_KEY = "test-key";
 process.env.LLM_MODEL = "test-chat";
 process.env.EMBEDDING_MODEL = "test-embedding";
 process.env.TRANSCRIPTION_MODEL = "test-voice";
+// These tests are about search and its provider; a knowledge base this small would skip both.
+process.env.WHOLE_KNOWLEDGE_BYTES = "0";
 
 /** Runs SQL outside Replyline's pools. */
 export async function admin<T extends pg.QueryResultRow = any>(sql: string, params: unknown[] = []): Promise<T[]> {

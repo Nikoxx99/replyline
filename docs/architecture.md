@@ -12,7 +12,7 @@
 | Language | TypeScript on Node 26 | One package for the CLI and the server. Node 26 ships OpenSSL 3.5, which has ML-KEM. |
 | Models | AI SDK (Apache 2.0) | Moving from OpenAI to Anthropic or a local model is one environment variable. A full agent framework (Mastra, VoltAgent) was left out to avoid depending on its roadmap and storage; it can be added later if several agents need orchestration. |
 | Knowledge | Postgres + pgvector | One database for knowledge, conversations and FAQs; easy to back up and to host. |
-| Search | Hybrid: vectors + full text in the tenant's language, fused with RRF | Vectors understand meaning; full text gets names, codes and prices right. The text search configuration (`english`, `spanish`, `simple`...) is per tenant. |
+| Search | Hybrid: vectors + full text in the tenant's language, fused with RRF | Vectors understand meaning; full text gets names, codes and prices right, and any word in common counts. The question weighs 1, and the question with the messages before it and full text weigh 0.5 each. A knowledge base under `whole_knowledge_bytes` skips search and goes whole into the prompt. The text search configuration (`english`, `spanish`, `simple`...) is per tenant. |
 | Multiple tenants | A `tenant_id` column in every table and one webhook URL per tenant with a secret | One installation serves several businesses without mixing their information. |
 | Learning | FAQ queue with human approval | Learning straight from chats would put mistakes and personal data into the RAG. Here a person approves, fixes or rejects from the CLI or the panel. |
 | Bursts | The turn's `run_at` moves with every new message; a Postgres advisory lock per conversation | One answer per burst even with several Replyline instances, without queues or Redis. |
@@ -31,7 +31,7 @@
 4. The instance that received it waits out the burst and claims the turn with the version it created. If a newer message postponed it, the newer one answers for all of them. If the process dies, the worker in any instance claims the turn once it is due.
 5. Inside the conversation lock: attachments become text (voice notes transcribed, images described), the burst is gathered, and the loop guard checks how many replies the bot sent in the last 10 minutes.
 6. Routing: a flow whose `triggers` match starts first (emergencies; with `trigger_with_human`, even while a person has the conversation); a flow keyword starts that flow; an active flow continues; the tenant's entry flow starts; otherwise the AI agent answers. A flow can pass a side question to the agent, hand the conversation to the agent, or hand it to a person.
-7. The agent searches the tenant's knowledge (hybrid search), builds the prompt with the tenant's instructions, the flow's extra instructions and the chunks found (marked as data), and may call tools for a few steps. Server-bound tool parameters come from the conversation, never from the model.
+7. The agent reads the tenant's knowledge (all of it when it is small, otherwise what hybrid search finds), builds the prompt with the tenant's instructions, the flow's extra instructions and the chunks found (marked as data), and may call tools for a few steps. Server-bound tool parameters come from the conversation, never from the model.
 8. Right before sending, Replyline checks the turn still exists (a person may have taken the conversation); then it delivers through the channel, applies effects (labels, attributes, team, priority) and marks the burst handled.
 9. A handoff sets the conversation to **Open** first, then sends the customer message, then the routing and the private note with the reason and what the flow captured.
 10. A failure retries the turn after 5 and 30 seconds; after the last attempt the conversation goes to a person with a note.
@@ -46,7 +46,7 @@ In a pilot (`only_contacts`) the intake drops the events of every other contact 
 
 ## Tables
 
-- `tenants`: businesses, Chatwoot data (bot token encrypted), webhook secret (encrypted), panel token hash, instructions, search language (`search_language`) and settings (`settings`: `burst_seconds`, `handoff_message`).
+- `tenants`: businesses, Chatwoot data (bot token encrypted), webhook secret (encrypted), panel token hash, instructions, search language (`search_language`) and settings (`settings`: `burst_seconds`, `handoff_message`, `whole_knowledge_bytes`).
 - `documents`: editable knowledge, with version, tags, source (`manual`, `file`, `web`, `faq`) and active flag.
 - `chunks`: chunks with their vector and their text index in the tenant's language; rebuilt on edit or when the language changes.
 - `messages`: a copy of the conversations (customer, bot, agent), with `handled` to know what is still unanswered.

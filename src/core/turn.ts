@@ -288,7 +288,8 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
   }
   const agentBase = {
     ...base, ...(flow ? { flow: flow.id } : {}),
-    sources: reply.sources.map((s) => s.document_id), tools: reply.tools.map((t) => t.name),
+    // Reading everything says nothing about which documents get used.
+    ...(reply.whole ? { whole_knowledge: true } : { sources: reply.sources.map((s) => s.document_id) }), tools: reply.tools.map((t) => t.name),
   };
   if (reply.kind === "handoff") {
     const captured = session?.vars ? describeVars(session.vars) : "";

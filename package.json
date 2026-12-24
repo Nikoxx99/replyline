@@ -1,6 +1,6 @@
 {
   "name": "replyline",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Self-hosted AI customer support agents and menu chatbots for WhatsApp, Instagram and Telegram through Chatwoot, or any app via HTTP. Includes RAG, API tools and human handoff.",
   "author": "Nicolás Echeverry (https://nicodelatam.com)",
   "homepage": "https://nikoxx99.github.io/replyline/",
