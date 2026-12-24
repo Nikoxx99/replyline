@@ -268,18 +268,18 @@ The response is `sent`, `duplicate` or `skipped`, with `why`: `customer_writing`
 
 ## AI budgets
 
-Each tenant can have a monthly cap on what its AI spends. Every model call made for a tenant (answers, menu classification, image descriptions, learning, search embeddings) records its tokens and cost per day, whether or not there is a cap.
+Each tenant can have a monthly cap on what its AI spends. Every model call made for a tenant (answers, menu classification, image descriptions, learning, search embeddings, voice-note transcription) records its tokens, or its minutes of audio, and its cost per day, whether or not there is a cap.
 
 ```bash
 replyline budget my-shop --monthly-usd 50 --input-price 0.25 --output-price 2   # USD per million tokens
 replyline budget my-shop --monthly-tokens 20000000                              # or a cap in tokens
-replyline usage -t my-shop                                                     # tokens and cost per day
+replyline usage -t my-shop                                                     # tokens, voice-note minutes and cost per day
 ```
 
 - At `--warn-at` (80% by default) Replyline logs a `budget` warning event; at 100% it logs `exceeded`.
-- Once the month is used up, the AI agent stops calling the model: it hands each conversation to a person, with a private note saying why. Menu flows need no model, so they keep answering. Free-text replies to a menu are asked again instead of being classified.
+- Once the month is used up, the AI agent stops calling the model: it hands each conversation to a person, with a private note saying why. Menu flows need no model, so they keep answering. Free-text replies to a menu are asked again instead of being classified. Voice notes are still transcribed, so menus, triggers and the person who takes over understand them.
 - It starts again on the 1st (UTC), or as soon as you raise the cap. `--off` removes it; tenants without a budget work exactly as before.
-- Prices default to `LLM_PRICE_INPUT`, `LLM_PRICE_OUTPUT` and `EMBEDDING_PRICE`; set them per tenant when tenants use different deals. Voice-note transcription is billed per minute by the provider and is not metered.
+- Prices default to `LLM_PRICE_INPUT`, `LLM_PRICE_OUTPUT`, `EMBEDDING_PRICE` and, in USD per minute of audio, `TRANSCRIPTION_PRICE`; set them per tenant when tenants use different deals. Voice notes count towards a cap in dollars, not towards one in tokens.
 
 ## Config as code
 
@@ -299,7 +299,7 @@ replyline config schema -o replyline.schema.json                # JSON Schema fo
 ## What it does with each message
 
 - **Bursts.** People write "hi", "quick question", "how much is shipping?" as three messages. Replyline waits `BURST_SECONDS` (4 by default) after the last one and answers everything in one message. Each tenant can change it with `tenant edit <slug> --burst-seconds 6`; `0` answers every message. A menu pick, a keyword or a trigger is a whole answer: `--quick-reply-seconds 1` answers those sooner, so the general wait can be longer for people who type in pieces.
-- **Voice notes.** They are transcribed (OpenAI `gpt-transcribe` by default, or Whisper on Cloudflare) and treated as text: `[Voice note] ...`.
+- **Voice notes.** They are transcribed (OpenAI `gpt-transcribe` by default, Whisper on Cloudflare or Cohere Transcribe) and treated as text: `[Voice note] ...`.
 - **Images.** The answering model (or `IMAGE_MODEL`) describes them (receipts, product photos, damage) and copies the useful data: `[Image] ...`. When an attachment cannot be read, it asks the customer to type it.
 - **Tools.** When the tenant has tools, the agent uses them when the question calls for it (e.g. "where is my order 4521?") and answers with what the API returned.
 - **Context tools.** A tool added with `--context` (or `"context": true`) is called before every AI answer and its result goes into the prompt, so the model cannot forget to look it up: allergies, the plan the customer pays for, an open debt. Its required parameters must come from the conversation (`--bind`). It also saves the extra model call a tool normally costs.
@@ -426,8 +426,8 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `config export [file] [--knowledge]` | Writes the tenant's whole setup as JSON, without secrets |
 | `config apply <file> [--dry-run] [--prune] [--yes]` | Makes a tenant match the file, showing the plan first (`-t` applies it to another tenant) |
 | `config schema [-o file]` | JSON Schema of the config file |
-| `budget [slug] [--monthly-usd] [--monthly-tokens] [--warn-at] [--input-price] [--output-price] [--off]` | Monthly AI spending cap and this month's usage |
-| `usage [--days 31]` | AI tokens and cost per day |
+| `budget [slug] [--monthly-usd] [--monthly-tokens] [--warn-at] [--input-price] [--output-price] [--embedding-price] [--transcription-price] [--off]` | Monthly AI spending cap and this month's usage |
+| `usage [--days 31]` | AI tokens, voice-note minutes and cost per day |
 | `serve [-p port]` | Starts the server: Chatwoot webhooks, the HTTP API, the web panel and the turn worker |
 
 A typical routine: export → edit the `.md` files in git → import again (it updates the same documents); once a day, review pending FAQs and unanswered questions in the panel; and before every big change, `eval run`.
@@ -439,7 +439,8 @@ Replyline uses the [AI SDK](https://ai-sdk.dev) (Apache 2.0), so the provider is
 - **OpenAI** for answers, embeddings and voice notes (default).
 - **Anthropic** for answers (`LLM_PROVIDER=anthropic`), with OpenAI embeddings and transcription.
 - **Cloudflare Workers AI** for answers, embeddings and voice notes, with a free daily allowance: see below.
-- **Local models** (Ollama, vLLM, LiteLLM) through `OPENAI_BASE_URL`.
+- **Cohere Transcribe** for voice notes (`TRANSCRIPTION_PROVIDER=cohere` and `COHERE_API_KEY`): `cohere-transcribe-2.0` by default, or `cohere-transcribe-2.0-nano`. Its trial keys are not for production use.
+- **Local models** (Ollama, vLLM, LiteLLM) through `OPENAI_BASE_URL`, including an OpenAI-compatible speech server with `TRANSCRIPTION_PROVIDER=openai`.
 - **fake**: no keys, for tests. A deterministic model that goes through the same path as the real ones, tools included.
 
 `EMBEDDING_DIM` must match the embedding model and is fixed when the tables are created. To describe images, the answering model must accept them (`gpt-6-luna` and the Claude models do); otherwise name one that does in `IMAGE_MODEL`, or set `IMAGES=false`.

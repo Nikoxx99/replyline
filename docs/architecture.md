@@ -7,7 +7,7 @@
 | Channels | A `Channel` interface in the core; Chatwoot (Agent Bot + webhooks) built in, and an HTTP API channel for any app | Replyline is not tied to one inbox. Chatwoot comes first because it already unifies WhatsApp (with coexistence), Instagram, Messenger, Telegram and more, and it has the inbox for people; any other app sends one request per message and gets the replies back. |
 | Menu flows | Declarative JSON graphs run by a pure engine, validated with zod and published as JSON Schema | Deterministic menus cost nothing per message and never improvise; JSON plus a schema lets an AI write and check them. The engine returns outputs, effects and the next step, so the same code runs in production, in `flow test` and in the tests. |
 | Turns | `turn_jobs` in Postgres: one row per conversation, version bumped by each message, claimed with a lease | Durable without a queue service: crashes and deploys lose nothing, retries are built in, and many instances share the work with `SKIP LOCKED`. |
-| AI budgets | The model layer checks and meters every call against the tenant in an `AsyncLocalStorage` scope; usage per tenant and day in `llm_usage` | One choke point, so no call path can skip the cap, and no function has to pass the tenant down. A used-up budget turns the AI agent into a handoff; menus keep working because they need no model. |
+| AI budgets | The model layer meters every call, and checks all but voice-note transcription, against the tenant in an `AsyncLocalStorage` scope; usage per tenant and day in `llm_usage` | One choke point, so no call path can skip the cap, and no function has to pass the tenant down. A used-up budget turns the AI agent into a handoff; menus keep working because they need no model. |
 | Config as code | `config export` / `config apply`: one JSON file per tenant, validated as a whole, applied as a plan, secrets replaced by `${env:...}` | Setups get reviewed in git and promoted from staging to production like code. Nothing is written if anything is invalid, nothing is deleted without `--prune`, and applying is idempotent. |
 | Language | TypeScript on Node 26 | One package for the CLI and the server. Node 26 ships OpenSSL 3.5, which has ML-KEM. |
 | Models | AI SDK (Apache 2.0) | Moving from OpenAI to Anthropic or a local model is one environment variable. A full agent framework (Mastra, VoltAgent) was left out to avoid depending on its roadmap and storage; it can be added later if several agents need orchestration. |
@@ -57,7 +57,7 @@ In a pilot (`only_contacts`) the intake drops the events of every other contact 
 - `conversation_state`: Replyline's own memory of a takeover (when a person last handled the conversation and their last message id), so late webhooks or a failed move to Open never wake the bot.
 - `flows` and `flow_sessions`: each tenant's flows (JSON, versioned) and where each conversation is in them, with what it captured.
 - `channel_conversations`: conversations of channels other than Chatwoot, their negative internal id and who handles them (`bot`, `human`, `resolved`).
-- `llm_usage`: model calls, input/output/embedding tokens and cost per tenant and day (UTC), for budgets and `replyline usage`.
+- `llm_usage`: model calls, input/output/embedding tokens, audio length and cost per tenant and day (UTC), for budgets and `replyline usage`.
 - `agent_events`: log of answers, handoffs (with category and question), attachments, resolved conversations, learning and errors. Metrics come from here.
 
 ## Code

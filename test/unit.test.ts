@@ -2,15 +2,32 @@
 import "./env.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { chunkText } from "../src/core/knowledge.js";
 import { parseHandoff } from "../src/core/agent.js";
 import { grade, parseCasesFile } from "../src/core/evals.js";
 import { htmlToText, loadFile, parseMarkdown } from "../src/core/ingest.js";
 import { parseParam, parseHeader, maskHeaders } from "../src/core/tools.js";
+import { audioSeconds } from "../src/core/llm.js";
 import { redact } from "../src/core/learning.js";
 import {
   decryptSecret, encryptSecret, formatPublicKey, generateKey, isEncrypted, parsePrivateKey, parsePublicKey,
 } from "../src/core/secrets.js";
+
+test("the CLI reports the version of the package", () => {
+  assert.match(readFileSync("src/cli/index.ts", "utf8"), new RegExp(`VERSION = "${JSON.parse(readFileSync("package.json", "utf8")).version}"`));
+});
+
+test("measures an audio file when the provider does not say how long it is", () => {
+  // One Ogg page: "OggS", version, flags, the position in samples, and the rest of its 27-byte header.
+  const page = (samples: number, body: Buffer) => { const h = Buffer.alloc(27); h.write("OggS"); h.writeBigInt64LE(BigInt(samples), 6); return Buffer.concat([h, body]); };
+  const head = Buffer.alloc(19); head.write("OpusHead"); head.writeUInt16LE(312, 10);
+  assert.equal(audioSeconds(Buffer.concat([page(0, head), page(48_000 * 7 + 312, Buffer.alloc(500))])), 7);
+  const wav = Buffer.alloc(44 + 32_000 * 3); wav.write("RIFF"); wav.writeUInt32LE(32_000, 28);
+  assert.equal(audioSeconds(wav), 3);
+  assert.equal(audioSeconds(Buffer.alloc(80_000)), 10);
+  assert.ok(audioSeconds(Buffer.from("OggS")) < 1, "a cut file does not fail");
+});
 
 test("splits long texts into overlapping chunks", () => {
   const text = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"word ".repeat(20)}`).join("\n\n");

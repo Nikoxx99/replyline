@@ -7,6 +7,7 @@ const num = (key: string, fallback: number) => Number(process.env[key] ?? fallba
 /** Models used when the environment names none. Cloudflare's run on the daily free allowance of Workers AI. */
 const DEFAULTS: Record<string, { llm?: string; image?: string; embedding?: string; dim?: number; transcription?: string }> = {
   openai: { llm: "gpt-6-luna", embedding: "text-embedding-3-small", dim: 1536, transcription: "gpt-transcribe" },
+  cohere: { transcription: "cohere-transcribe-2.0" },
   cloudflare: { llm: "@cf/openai/gpt-oss-120b", image: "@cf/google/gemma-4-26b-a4b-it", embedding: "@cf/baai/bge-m3", dim: 1024, transcription: "@cf/openai/whisper-large-v3-turbo" },
 };
 const llmProvider = env("LLM_PROVIDER", "openai");
@@ -30,13 +31,15 @@ export const config = {
   /** Cloudflare Workers AI account; its token is read from CLOUDFLARE_API_TOKEN. */
   cloudflareAccountId: env("CLOUDFLARE_ACCOUNT_ID"),
   cloudflareApiUrl: env("CLOUDFLARE_API_URL", "https://api.cloudflare.com/client/v4"),
+  /** Cohere is used for voice notes only; its key is read from COHERE_API_KEY. */
+  cohereApiUrl: env("COHERE_API_URL", "https://api.cohere.com/v2"),
   defaultTenant: process.env.REPLYLINE_TENANT,
   topK: num("RAG_TOP_K", 5),
   historyMessages: num("HISTORY_MESSAGES", 12),
   learnOnResolve: env("LEARN_ON_RESOLVE", "true") === "true",
   /** Seconds to wait for the customer to finish typing before replying. 0 = reply to every message. */
   burstSeconds: num("BURST_SECONDS", 4),
-  /** Voice notes: openai | cloudflare | fake | off */
+  /** Voice notes: openai | cloudflare | cohere | fake | off */
   transcriptionProvider,
   transcriptionModel: process.env.TRANSCRIPTION_MODEL || (DEFAULTS[transcriptionProvider]?.transcription ?? ""),
   /** Describe customer images with IMAGE_MODEL, or with the answering model when it is empty (it must accept images). */
@@ -54,6 +57,8 @@ export const config = {
   llmPriceInput: num("LLM_PRICE_INPUT", 0),
   llmPriceOutput: num("LLM_PRICE_OUTPUT", 0),
   embeddingPrice: num("EMBEDDING_PRICE", 0),
+  /** USD per minute of audio. */
+  transcriptionPrice: num("TRANSCRIPTION_PRICE", 0),
   /** Public URL of the server, used for panel and webhook links. */
   publicUrl: process.env.PUBLIC_URL,
   /** Durable turns: how long a worker owns a turn, how often idle workers look for turns, and how many run at once. */

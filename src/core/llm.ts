@@ -141,39 +141,92 @@ export async function embed(texts: string[]): Promise<number[][]> {
   return embeddings;
 }
 
-/** Transcribes a voice note. Returns null when transcription is off. */
+type Transcript = { text: string; /** Length of the audio, when the provider reports it. */ seconds?: number };
+
+/**
+ * Transcribes a voice note. Returns null when transcription is off. A used-up budget does not stop it: menus and
+ * triggers (an emergency) must still understand the customer, and so must the person who takes over.
+ */
 export async function transcribe(audio: Uint8Array): Promise<string | null> {
   if (config.transcriptionProvider === "off") return null;
-  // In tests the "audio" is plain text: the whole flow runs without keys.
-  if (config.transcriptionProvider === "fake") return new TextDecoder().decode(audio).trim();
-  if (config.transcriptionProvider === "cloudflare") return transcribeOnCloudflare(audio);
-  if (config.transcriptionProvider !== "openai") throw new Error(`Unknown TRANSCRIPTION_PROVIDER: ${config.transcriptionProvider}`);
-  const [{ transcribe: sdkTranscribe }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
-  return (await sdkTranscribe({
-    model: openai.transcription(config.transcriptionModel), audio, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
-  })).text.trim();
+  const { text, seconds } = await transcriber()(audio);
+  await recordUsage("audio", { seconds: seconds ?? audioSeconds(audio) });
+  return text.trim();
 }
 
-async function transcribeOnCloudflare(audio: Uint8Array): Promise<string> {
-  const { url: base, token } = cloudflare();
-  const url = `${base}/run/${config.transcriptionModel}`;
-  const res = await fetch(url, {
-    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+function transcriber(): (audio: Uint8Array) => Promise<Transcript> {
+  switch (config.transcriptionProvider) {
+    // In tests the "audio" is plain text, read at 10 characters per second: the whole flow runs without keys.
+    case "fake": return async (audio) => ({ text: new TextDecoder().decode(audio), seconds: audio.length / 10 });
+    case "openai": return transcribeOnOpenAI;
+    case "cloudflare": return transcribeOnCloudflare;
+    case "cohere": return transcribeOnCohere;
+    default: throw new Error(`Unknown TRANSCRIPTION_PROVIDER: ${config.transcriptionProvider}`);
+  }
+}
+
+async function transcribeOnOpenAI(audio: Uint8Array): Promise<Transcript> {
+  const [{ transcribe: sdkTranscribe }, openai] = await Promise.all([loadAi(), loadOpenAI()]);
+  const { text, durationInSeconds } = await sdkTranscribe({
+    model: openai.transcription(config.transcriptionModel), audio, abortSignal: AbortSignal.timeout(config.llmTimeoutMs),
+  });
+  return { text, seconds: durationInSeconds };
+}
+
+async function transcribeOnCloudflare(audio: Uint8Array): Promise<Transcript> {
+  const { url, token } = cloudflare();
+  const { result } = await postAudio(`${url}/run/${config.transcriptionModel}`, {
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     // The voice filter keeps Whisper from inventing words in a silent note.
     body: JSON.stringify({ audio: Buffer.from(audio).toString("base64"), vad_filter: true }),
-    signal: AbortSignal.timeout(config.llmTimeoutMs),
-  });
+  }, (b) => typeof b?.result?.text === "string");
+  return { text: result.text, seconds: result.transcription_info?.duration };
+}
+
+async function transcribeOnCohere(audio: Uint8Array): Promise<Transcript> {
+  const token = process.env.COHERE_API_KEY?.trim();
+  if (!token) throw new ModelSetupError("Set COHERE_API_KEY to transcribe voice notes with Cohere.");
+  const body = new FormData();
+  for (const [k, v] of Object.entries({ model: config.transcriptionModel, language: "auto", response_format: "verbose_json" })) body.set(k, v);
+  // Cohere tells the format from the file name.
+  body.set("file", new Blob([Uint8Array.from(audio)]), `voice.${audioExtension(audio)}`);
+  const { text, duration } = await postAudio(`${config.cohereApiUrl}/audio/transcriptions`, { headers: { Authorization: `Bearer ${token}` }, body }, (b) => typeof b?.text === "string");
+  return { text, seconds: duration };
+}
+
+/** Posts audio to a provider the AI SDK does not cover, failing with the SDK's own error so outages and refusals are told apart. */
+async function postAudio(url: string, init: RequestInit, valid: (body: any) => boolean): Promise<any> {
+  const res = await fetch(url, { method: "POST", signal: AbortSignal.timeout(config.llmTimeoutMs), ...init });
   const responseBody = await res.text();
   let body: any;
   try { body = JSON.parse(responseBody); } catch {}
-  if (!res.ok || typeof body?.result?.text !== "string") {
-    const { APICallError } = await loadAi();
-    throw new APICallError({
-      message: body?.errors?.[0]?.message ?? `Transcription returned ${res.status}.`,
-      url, requestBodyValues: { model: config.transcriptionModel }, statusCode: res.status, responseBody,
-    });
+  if (res.ok && valid(body)) return body;
+  const { APICallError } = await loadAi();
+  throw new APICallError({
+    message: body?.errors?.[0]?.message ?? body?.message ?? `Transcription returned ${res.status}.`,
+    url, requestBodyValues: { model: config.transcriptionModel }, statusCode: res.status, responseBody,
+  });
+}
+
+const audioExtension = (audio: Uint8Array) => {
+  const head = Buffer.from(audio.subarray(0, 4)).toString("latin1");
+  return head === "OggS" ? "ogg" : head === "RIFF" ? "wav" : head === "fLaC" ? "flac" : "mp3";
+};
+
+/** Length of an audio file, for providers that do not report it. Exact for Ogg Opus (WhatsApp) and WAV; others are taken as 64 kbit/s. */
+export function audioSeconds(audio: Uint8Array): number {
+  const b = Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength);
+  const kind = audioExtension(audio);
+  if (kind === "wav" && b.length > 44 && b.readUInt32LE(28)) return (b.length - 44) / b.readUInt32LE(28);
+  if (kind === "ogg") {
+    const head = b.indexOf("OpusHead"), last = b.lastIndexOf("OggS");
+    // Opus always counts 48,000 samples per second; the last page says how many there are, the header how many to skip.
+    if (head >= 0 && head + 12 <= b.length && last + 14 <= b.length) {
+      const samples = Number(b.readBigInt64LE(last + 6)) - b.readUInt16LE(head + 10);
+      if (samples > 0) return samples / 48_000;
+    }
   }
-  return body.result.text.trim();
+  return b.length / 8_000;
 }
 
 const DESCRIBE_PROMPT = `DESCRIBE_IMAGE

@@ -3,7 +3,7 @@
 // Fast paths (`--help`, `--version`, `secrets generate-key`, `serve`) avoid loading unrelated CLI modules.
 import { parseArgs } from "node:util";
 
-export const VERSION = "0.8.0";
+export const VERSION = "0.12.0";
 
 const HELP = `Usage: replyline [options] [command]
 
@@ -32,7 +32,7 @@ Commands:
   chatwoot                connects a tenant to a Chatwoot account (connect, status)
   config                  config as code (export, apply, schema)
   budget [slug]           monthly AI spending cap and current usage
-  usage                   AI tokens and cost per day
+  usage                   AI tokens, voice-note minutes and cost per day
   serve                   starts the server: Chatwoot webhooks, HTTP API, web panel and turn worker`;
 
 const rawArgs = process.argv.slice(2);

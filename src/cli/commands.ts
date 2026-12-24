@@ -614,12 +614,13 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     if (v.out) writeFileSync(v.out, text); else process.stdout.write(text);
   },
   budget: async ({ args, tenant }) => {
-    const { v, p } = parse(args, "monthly-usd monthly-tokens warn-at input-price output-price embedding-price off?");
+    const { v, p } = parse(args, "monthly-usd monthly-tokens warn-at input-price output-price embedding-price transcription-price off?");
     const usd = (n: number) => `USD ${n.toFixed(n < 1 ? 4 : 2)}`;
     let t = p[0] ? await getTenant(p[0]) : await tenant();
     const nums: [keyof Budget, number | undefined][] = [
       ["monthly_usd", numOpt(v["monthly-usd"])], ["monthly_tokens", numOpt(v["monthly-tokens"])], ["warn_at", numOpt(v["warn-at"])],
       ["input_usd_per_mtok", numOpt(v["input-price"])], ["output_usd_per_mtok", numOpt(v["output-price"])], ["embedding_usd_per_mtok", numOpt(v["embedding-price"])],
+      ["transcription_usd_per_minute", numOpt(v["transcription-price"])],
     ];
     for (const [k, val] of nums) if (val !== undefined && !(Number.isFinite(val) && val >= 0)) throw new Error(`${k}: use a number of 0 or more.`);
     if (nums[2][1] !== undefined && nums[2][1] > 1) throw new Error("--warn-at is a fraction between 0 and 1, e.g. 0.8.");
@@ -635,9 +636,9 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const b = budgetOf(t), u = await monthUsage(t.id), data = { tenant: t.slug, budget: b, prices: pricesOf(b), month: u, share: budgetShare(b, u), exceeded: overBudget(b, u) };
     print(Boolean(v.json), data, () => {
       console.log(`Tenant ${t.slug}\nBudget      ${hasLimit(b) ? [b.monthly_usd && `USD ${b.monthly_usd}`, b.monthly_tokens && `${b.monthly_tokens} tokens`].filter(Boolean).join(" and ") + " per month" : "none (usage is recorded)"}`);
-      console.log(`This month  ${usd(u.usd)}, ${u.tokens} tokens in ${u.calls} calls${hasLimit(b) ? ` (${Math.round(data.share * 100)}%)` : ""}`);
+      console.log(`This month  ${usd(u.usd)}, ${u.tokens} tokens${voice(u)} in ${u.calls} calls${hasLimit(b) ? ` (${Math.round(data.share * 100)}%)` : ""}`);
       if (data.exceeded) console.log(`Used up     ${data.exceeded}: the AI agent hands conversations to people until next month.`);
-      console.log(`Prices      input ${data.prices.input}, output ${data.prices.output}, embeddings ${data.prices.embedding} USD per million tokens`);
+      console.log(`Prices      input ${data.prices.input}, output ${data.prices.output}, embeddings ${data.prices.embedding} USD per million tokens; voice notes ${data.prices.transcription} USD per minute`);
     });
   },
   usage: async ({ args, tenant }) => {
@@ -645,12 +646,16 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const [days, month] = await Promise.all([dailyUsage(t.id, numOpt(v.days, 31)), monthUsage(t.id)]);
     print(Boolean(v.json), { tenant: t.slug, month, days }, () => {
       if (!days.length) return console.log("No AI usage recorded yet.");
-      console.log("day          calls    input   output  embed      cost");
-      for (const d of days) console.log(`${d.day}  ${String(d.calls).padStart(6)} ${String(d.input_tokens).padStart(8)} ${String(d.output_tokens).padStart(8)} ${String(d.embedding_tokens).padStart(6)}  ${usd(d.usd).padStart(10)}`);
-      console.log(`\nThis month: ${usd(month.usd)}, ${month.tokens} tokens in ${month.calls} calls.`);
+      console.log("day          calls    input   output  embed   voice      cost");
+      for (const d of days) console.log(`${d.day}  ${String(d.calls).padStart(6)} ${String(d.input_tokens).padStart(8)} ${String(d.output_tokens).padStart(8)} ${String(d.embedding_tokens).padStart(6)} ${minutes(d.audio_seconds).padStart(7)}  ${usd(d.usd).padStart(10)}`);
+      console.log(`\nThis month: ${usd(month.usd)}, ${month.tokens} tokens${voice(month)} in ${month.calls} calls.`);
     });
   },
 };
+
+/** Audio length as m:ss. */
+const minutes = (s: number) => { const n = Math.round(s); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`; };
+const voice = (u: { audio_seconds: number }) => (u.audio_seconds ? ` and ${minutes(u.audio_seconds)} min of voice notes` : "");
 
 export async function runCli(argv: string[], globalTenant?: string) {
   const [group, sub, ...rest] = argv;
