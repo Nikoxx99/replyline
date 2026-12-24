@@ -13,6 +13,7 @@ import { answer, falseClaim } from "../src/core/agent.js";
 import { exportConfig } from "../src/core/config-io.js";
 import { messageText } from "../src/core/media.js";
 import { checkModels, isModelOutage, isModelRefusal, transcribe } from "../src/core/llm.js";
+import { monthUsage, withTenant } from "../src/core/budget.js";
 import { ChatwootClient } from "../src/channels/chatwoot.js";
 import { addTool, deleteTool, getTool, runTool } from "../src/core/tools.js";
 import { checkFlow, extract, saveFlow } from "../src/core/flows.js";
@@ -834,12 +835,22 @@ test("Cloudflare answers, embeds and transcribes, and its used-up allowance is n
       object: "list", model: "m", usage: { prompt_tokens: 1, total_tokens: 1 },
       data: [{ object: "embedding", index: 0, embedding: Array(config.embeddingDim).fill(0.1) }],
     } };
-    if (c.url === "/cf/accounts/acc/ai/run/@cf/voice") return { json: { success: true, errors: [], result: { text: " hola " } } };
+    if (c.url === "/cf/accounts/acc/ai/run/@cf/voice") return { json: { success: true, errors: [], result: { text: " hola ", transcription_info: { duration: 90 } } } };
   };
   assert.deepEqual((await checkModels()).map((c) => [c.setting, c.error]), [["LLM_MODEL", undefined], ["IMAGE_MODEL", undefined], ["EMBEDDING_MODEL", undefined], ["TRANSCRIPTION_MODEL", undefined]]);
   assert.equal((await answer(tenant, [], "do you ship to Canada?")).text, "Yes, in 8 days");
   assert.equal(await transcribe(new TextEncoder().encode("ogg")), "hola");
   const voice = world.calls.filter((c) => c.url.includes("/ai/run/")).at(-1)!;
+  const spent = await monthUsage(tenant.id);
+  await updateSettings(slug, { budget: { transcription_usd_per_minute: 0.0005 } });
+  await withTenant(await refresh(), () => transcribe(new TextEncoder().encode("ogg")));
+  const now = await monthUsage(tenant.id);
+  assert.deepEqual([now.calls - spent.calls, now.audio_seconds - spent.audio_seconds, now.tokens - spent.tokens], [1, 90, 0]);
+  assert.equal(Math.round((now.usd - spent.usd) * 1e6), 750, "a minute and a half at the price per minute");
+  // A used-up budget stops the answers, not the understanding of a voice note.
+  await settings({ budget: { monthly_tokens: 1 } });
+  assert.equal(await withTenant(tenant, () => transcribe(new TextEncoder().encode("ogg"))), "hola");
+  await settings({ budget: null });
   assert.equal(Buffer.from(voice.body.audio, "base64").toString(), "ogg");
 
   // A context tool is read before the model answers; the model is not offered it, and the message that calls a tool has text (Workers AI rejects null).
@@ -875,6 +886,23 @@ test("Cloudflare answers, embeds and transcribes, and its used-up allowance is n
   world.state.rule = (c) => c.url.startsWith("/cf/") ? { status: 429, json: { errors: [{ code: 3040, message: "Capacity temporarily exceeded, please try again." }] } } : undefined;
   const busy = await transcribe(new Uint8Array(1)).catch((e) => e);
   assert.ok(isModelOutage(busy) && !isModelRefusal(busy));
+});
+
+test("Cohere transcribes voice notes: it detects the language, reports the length and tells a bad key from an outage", async () => {
+  Object.assign(config, { transcriptionProvider: "cohere", transcriptionModel: "cohere-transcribe-2.0", cohereApiUrl: `${world.base}/cohere` });
+  delete process.env.COHERE_API_KEY;
+  assert.ok(isModelRefusal(await transcribe(new Uint8Array(1)).catch((e) => e)));
+  process.env.COHERE_API_KEY = "co-key";
+  world.state.rule = (c) => c.url === "/cohere/audio/transcriptions" ? { json: { text: " me duele la cabeza ", duration: 12, language: "es" } } : undefined;
+  const before = await monthUsage(tenant.id);
+  assert.equal(await withTenant(tenant, () => transcribe(new TextEncoder().encode("OggS-voice"))), "me duele la cabeza");
+  assert.equal((await monthUsage(tenant.id)).audio_seconds - before.audio_seconds, 12);
+  world.state.rule = (c) => c.url.startsWith("/cohere/") ? { status: 401, json: { message: "invalid api token" } } : undefined;
+  const refused = await transcribe(new Uint8Array(1)).catch((e) => e);
+  assert.ok(isModelRefusal(refused) && /invalid api token/.test(refused.message));
+  world.state.rule = (c) => c.url.startsWith("/cohere/") ? { status: 503, json: { message: "busy" } } : undefined;
+  assert.ok(isModelOutage(await transcribe(new Uint8Array(1)).catch((e) => e)));
+  delete process.env.COHERE_API_KEY;
 });
 
 test("an answer that says a tool ran is not sent unless it did", async () => {

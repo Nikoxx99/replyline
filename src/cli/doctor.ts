@@ -49,13 +49,13 @@ export async function doctor(json: boolean) {
   for (const [name, provider, options] of [
     ["LLM_PROVIDER", config.llmProvider, ["openai", "anthropic", "cloudflare", "fake"]],
     ["EMBEDDING_PROVIDER", config.embeddingProvider, ["openai", "cloudflare", "fake"]],
-    ["TRANSCRIPTION_PROVIDER", config.transcriptionProvider, ["openai", "cloudflare", "fake", "off"]],
+    ["TRANSCRIPTION_PROVIDER", config.transcriptionProvider, ["openai", "cloudflare", "cohere", "fake", "off"]],
   ] as const) {
     if (!options.some((option) => option === provider)) {
       check(name, "Unknown provider.", `Set ${name} in .env to one of: ${options.join(", ")}.`);
     } else {
       check(name, provider);
-      if (provider === "openai" || provider === "anthropic") required.add(`${provider.toUpperCase()}_API_KEY`);
+      if (provider === "openai" || provider === "anthropic" || provider === "cohere") required.add(`${provider.toUpperCase()}_API_KEY`);
       if (provider === "cloudflare") for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]) required.add(key);
     }
   }

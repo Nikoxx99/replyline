@@ -14,6 +14,7 @@ import { answer, DEFAULT_HANDOFF_MESSAGE } from "../src/core/agent.js";
 import { addTool, runTool, getTool } from "../src/core/tools.js";
 import { listFaqs } from "../src/core/learning.js";
 import { getMetrics } from "../src/core/metrics.js";
+import { monthUsage } from "../src/core/budget.js";
 import { addCase, runEvals } from "../src/core/evals.js";
 import { generateKey } from "../src/core/secrets.js";
 import { countPlaintext, reencryptAll } from "../src/core/secret-store.js";
@@ -255,6 +256,7 @@ test("groups bursts of messages into one answer", async () => {
 test("understands voice notes and images", async () => {
   const v = await handleEvent(tenant, msg(301, 9, "", { attachments: [{ file_type: "audio", data_url: `${mock}/media/voice.ogg` }] }));
   assert.equal(v.action, "answered");
+  assert.equal((await monthUsage(tenant.id)).audio_seconds, 2.8, "the voice note's length is recorded for the tenant");
   const i = await handleEvent(tenant, msg(302, 9, "I already paid", { attachments: [{ file_type: "image", data_url: `${mock}/media/photo.jpg` }] }));
   assert.notEqual(i.action, "ignored");
   const { rows } = await query<{ content: string }>("SELECT content FROM messages WHERE tenant_id=$1 AND conversation_id=9 AND role='customer' ORDER BY id", [tenant.id]);
