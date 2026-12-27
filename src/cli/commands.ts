@@ -13,6 +13,7 @@ import { resolveTenant, createTenant, updateTenant, updateSettings, listTenants,
 import { addDocument, updateDocument, deleteDocument, listDocuments, getDocument, search, upsertDocument } from "../core/knowledge.js";
 import { listFaqs, approveFaq, rejectFaq, learnFromConversation } from "../core/learning.js";
 import { queueExamples, recentPairs, selectPairs, listExamples, reviewExample, exportExamples } from "../core/examples.js";
+import { approvedReviews } from "../core/reviews.js";
 import { exportFeedback, importComparisons } from "../core/feedback.js";
 import { exampleTurns } from "../channels/chatwoot.js";
 import { saveMessage } from "../core/conversations.js";
@@ -454,13 +455,13 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));
   },
   "feedback export": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "o:out");
-    const source = need(p, 0, "bot|comparisons");
-    if (source !== "bot" && source !== "comparisons") throw new Error("Choose bot or comparisons.");
+    const { v, p } = parse(args, "o:out round");
+    const source = need(p, 0, "bot|comparisons|approved");
+    if (source !== "bot" && source !== "comparisons" && source !== "approved") throw new Error("Choose bot, comparisons or approved.");
     if (!v.out) throw new Error("Choose a new private file with -o <file>.");
     const t = await tenant();
     if (source === "bot" && t.settings.review_replies !== true) throw new Error("Enable bot reply review for this tenant first.");
-    const rows = await exportFeedback(t.id, source);
+    const rows = source === "approved" ? await approvedReviews(t.id,v.round ?? "") : await exportFeedback(t.id, source);
     writeFileSync(v.out, JSON.stringify(rows, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     print(v.json, { reviews: rows.length }, () => console.log(`${rows.length} reviews written. Check permission and remove personal data before reuse.`));
   },

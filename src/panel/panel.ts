@@ -8,6 +8,7 @@ import { addDocument } from "../core/knowledge.js";
 import { listCases, listRuns, runEvals } from "../core/evals.js";
 import { cookieHeader, html, htmlRes, raw, redirect, textRes, type HttpReq, type HttpRes } from "../channels/http.js";
 import { examplesPanel } from "./examples.js";
+import { roundsPanel, reviewPortal } from "./rounds.js";
 import { feedbackPanel } from "./feedback.js";
 import { page, icon, fmtDate } from "./layout.js";
 
@@ -29,7 +30,9 @@ const FLASH: Record<string, { text: string; bad?: boolean }> = {
 const isHttps = (req: HttpReq) => req.header("x-forwarded-proto") === "https" || new URL(req.url).protocol === "https:";
 
 export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
-  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|feedback|metrics|knowledge|evals))?$/);
+  const portal = req.path.match(/^\/panel\/([a-z0-9-]+)\/review\/([a-f0-9-]+)$/);
+  if (portal) return reviewPortal(req,portal[1],portal[2]);
+  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|feedback|feedback\/rounds|metrics|knowledge|evals))?$/);
   if (!m) return textRes("Not Found", 404);
   const slug = decodeURIComponent(m[1]), section = m[2];
   const base = `/panel/${encodeURIComponent(slug)}`;
@@ -65,6 +68,7 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
     if (form.get("csrf") !== csrf) return textRes("This form expired: reload the page.", 403);
   }
 
+  if (section === "feedback/rounds" && (req.method === "GET" || form)) return roundsPanel(t, req, csrfField, form);
   if (section === "examples" && (req.method === "GET" || form)) return examplesPanel(t, req, csrfField, form);
   if (section === "feedback" && (req.method === "GET" || form)) return feedbackPanel(t, req, csrfField, form);
 

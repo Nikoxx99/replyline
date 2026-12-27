@@ -2,6 +2,7 @@
 import { html, raw, type HtmlSafe } from "../channels/http.js";
 
 const ICONS: Record<string, string> = {
+  team: '<circle cx="9" cy="7" r="3"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a3 3 0 0 1 0 6m2 3q4 1 4 6"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
@@ -48,6 +49,12 @@ details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:n
 .example-tabs .active{border-color:var(--accent);color:var(--text)}.example-tabs b{font-weight:500;font-size:12px;background:var(--line);border-radius:12px;padding:1px 7px}
 .example-search{flex-wrap:nowrap}.example-search input{min-width:0;flex:1;width:235px}
 @media(max-width:800px){.bar.example-heading .grow{flex:0 0 100%}.example-heading a{flex:1;justify-content:center}.example-fields{grid-template-columns:1fr}.example-tabs{display:grid;grid-template-columns:1fr 1fr;width:100%}.example-tabs a{justify-content:space-between}.example-row label,.example-search{width:100%;flex-basis:100%}.example-row .btn{flex:1;justify-content:center}}
+.rounds{max-width:1120px;margin:auto;overflow-wrap:anywhere}.rounds h2{margin:24px 0 12px}.rounds .bar input[type=text]{min-width:170px;max-width:520px;flex:1}
+.rounds .example{margin:0 0 14px}.rounds .example textarea{margin-top:5px}.rounds .sticky{padding:14px;border:1px solid var(--line);border-radius:var(--r)}
+.rounds .bar a,.rounds .bar button{justify-content:center}.rounds .invite{margin-bottom:24px}.rounds details summary{white-space:normal}
+.rounds .vote{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}.rounds .vote p{margin:6px 0;white-space:pre-wrap}.rounds .reply{max-width:100%}
+.review-note{display:block;margin:16px 0}.review-note textarea{margin-top:6px}.reviewer{overflow-wrap:anywhere}.reviewer .bar .btn{justify-content:center;height:40px}.reviewer .bar{gap:8px}
+@media(max-width:700px){.rounds .bar input[type=text],.rounds .bar h1,.reviewer .bar h1,.rounds .vote .grow{min-width:100%}.rounds .bar .example-tabs{width:auto}.rounds .bar{gap:8px}.rounds .bar .btn,.reviewer .bar .btn{flex:1}.reviewer .bar .primary{min-width:100%}.rounds .sticky .row .grow{display:block;flex:1 0 100%}.rounds .example{padding:14px}.rounds .end{white-space:normal}.rounds .example-tabs{display:flex}}
 .feedback{max-width:1120px;margin:auto}.feedback-source,.feedback-progress,.feedback-actions,.feedback-pager{display:flex;align-items:center;gap:10px}
 .feedback-source{padding:3px;gap:3px;border-radius:10px;background:var(--line)}.feedback-source a{font-weight:500;color:var(--muted);padding:6px 14px;border-radius:7px}.feedback-source a[aria-current]{color:var(--text);background:var(--surface);box-shadow:0 1px 3px #0001}
 .feedback-progress,.feedback-note{font-size:13px;color:var(--muted)}.feedback-progress progress{width:110px;height:8px;appearance:none;border:none;border-radius:8px;overflow:hidden;background:var(--line)}
@@ -72,14 +79,14 @@ details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:n
 
 export type Tab = "faqs" | "examples" | "feedback" | "metrics" | "evals";
 
-export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab; body: HtmlSafe; flash?: { text: string; bad?: boolean } }) {
+export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab | "review"; body: HtmlSafe; flash?: { text: string; bad?: boolean } }) {
   const base = `/panel/${encodeURIComponent(opts.slug)}`;
   const link = (tab: Tab, label: string, ic: string) =>
     html`<a aria-label="${label}" href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F6FEB'/%3E%3Cpath transform='translate(6 5) scale(1)' fill='%23FFFFFF' fill-rule='evenodd' d='M0 0H13a7.5 7.5 0 0 1 1.85 14.77L21 22h-7l-5.5-7H5v5H3l-3 2.75ZM2 7.5l6 5V10h5a2.5 2.5 0 0 0 0-5H8V2.5Z'/%3E%3C/svg%3E">
 <meta name="referrer" content="same-origin"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
-<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div><nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("feedback", "Feedback", "up")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
+<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>${opts.tab !== "review" && html`<nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("feedback", "Feedback", "up")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav>`}</div></header>
 <main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
 }
 

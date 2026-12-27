@@ -8,6 +8,28 @@ const options = [
   ["good", "Good", "up"], ["bad", "Bad", "down"], ["corrected", "Rewrite", "edit"],
 ] as const;
 
+export function replyCards(candidates: {text:string;label?:string}[], ratings: Rating[] | null, reveal=false, optional=false) {
+  const compare = candidates.length===2;
+  return html`<div class="feedback-replies ${compare ? "paired" : ""}">
+          ${candidates.map((answer,i) => {
+            const label = compare ? `Reply ${i ? "B" : "A"}` : "Bot reply";
+            const current = ratings?.[i];
+            return html`<section class="example">
+              <div class="example-row"><h2>${label}</h2>${compare && reveal && html`<span class="muted">${answer.label}</span>`}</div>
+              <div class="feedback-text" dir="auto">${answer.text}</div>
+              <fieldset aria-label="Rate ${label}">
+                ${options.map(([value, title, ic]) => html`<label class="choice ${value}">
+                  <input type="radio" name="rating${i}" value="${value}" ${!optional && html`required`} ${current?.rating === value && html`checked`}>
+                  ${icon(ic)}${title}</label>`)}
+                <label class="revision">Your suggested reply
+                  <textarea name="correction${i}" dir="auto" rows="4" maxlength="2000" placeholder="Write what you would send, without personal details.">${current?.correction ?? ""}</textarea>
+                </label>
+              </fieldset>
+            </section>`;
+          })}
+        </div>`;
+}
+
 export async function feedbackPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?: URLSearchParams) {
   const path = `/panel/${encodeURIComponent(t.slug)}/feedback`;
   const enabled = t.settings.review_replies === true;
@@ -42,6 +64,7 @@ export async function feedbackPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
   const retry = item && form?.get("id") === item.id && form.get("revision") === String(item.revision);
   const body = html`<div class="feedback">
     <div class="bar"><h1 class="grow">Feedback</h1>
+      <a class="btn" href="${path}/rounds">${icon("team")} Review rounds</a>
       <div class="feedback-source">
         <a href="${path}?source=bot" ${!compare && html`aria-current="page"`}>Bot replies</a>
         <a href="${path}?source=comparisons" ${compare && html`aria-current="page"`}>Comparisons</a>
@@ -69,24 +92,7 @@ export async function feedbackPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
           <div class="feedback-text" dir="auto">${item.question || "No customer message available."}</div>
         </div>
         ${item.shortened && html`<p class="muted">Long messages are shortened to 2,000 characters. This review cannot produce preference pairs.</p>`}
-        <div class="feedback-replies ${compare ? "paired" : ""}">
-          ${item.candidates.map((answer,i) => {
-            const label = compare ? `Reply ${i ? "B" : "A"}` : "Bot reply";
-            const current = retry ? input(i) : item.ratings?.[i];
-            return html`<section class="example">
-              <div class="example-row"><h2>${label}</h2>${compare && rated && html`<span class="muted">${answer.label}</span>`}</div>
-              <div class="feedback-text" dir="auto">${answer.text}</div>
-              <fieldset aria-label="Rate ${label}">
-                ${options.map(([value, title, ic]) => html`<label class="choice ${value}">
-                  <input type="radio" name="rating${i}" value="${value}" required ${current?.rating === value && html`checked`}>
-                  ${icon(ic)}${title}</label>`)}
-                <label class="revision">Your suggested reply
-                  <textarea name="correction${i}" dir="auto" rows="4" maxlength="2000" placeholder="Write what you would send, without personal details.">${current?.correction ?? ""}</textarea>
-                </label>
-              </fieldset>
-            </section>`;
-          })}
-        </div>
+        ${replyCards(item.candidates, retry ? item.candidates.map((_,i)=>input(i)) : item.ratings, rated)}
         <div class="feedback-actions">
           <div class="feedback-pager">
             ${position > 1 && html`<a class="btn" href="${url(position-1)}">Previous</a>`}
