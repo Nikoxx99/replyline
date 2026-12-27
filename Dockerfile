@@ -4,7 +4,7 @@ ENV PNPM_HOME=/pnpm PATH="/pnpm/bin:$PATH"
 RUN wget -qO /tmp/install-pnpm.sh https://get.pnpm.io/install.sh \
   && ENV=/root/.shrc SHELL=/bin/sh PNPM_VERSION=12.16.1 sh /tmp/install-pnpm.sh
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
-RUN --mount=type=cache,target=/pnpm/store pnpm install --frozen-lockfile --store-dir=/pnpm/store
+RUN --mount=type=cache,target=/cache/pnpm pnpm install --frozen-lockfile --store-dir=/cache/pnpm
 COPY src ./src
 COPY scripts/build.mjs ./scripts/build.mjs
 RUN pnpm build
