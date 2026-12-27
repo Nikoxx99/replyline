@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:26-alpine AS build
 WORKDIR /app
 ENV PNPM_HOME=/pnpm PATH="/pnpm/bin:$PATH"
