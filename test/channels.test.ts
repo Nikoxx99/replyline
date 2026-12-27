@@ -38,6 +38,14 @@ const server = createServer(async (req, res) => {
   if (url.startsWith("/api/v1/")) {
     calls.push({ method: req.method!, url, body });
     if (req.method === "GET" && /\/conversations\/\d+$/.test(url)) return json(200, { custom_attributes: { plan: "gold" } });
+    if (req.method === "GET" && url.endsWith("/messages")) {
+      if (req.headers.api_access_token !== "history-token") return json(401, { error: "Access to this endpoint is not authorized for bots" });
+      const inbox_id = url.includes("/conversations/42/") ? 1 : 2;
+      return json(200, { payload: [
+        { inbox_id, id: 901, message_type: 0, sender: { type: "contact" }, created_at: 100, content: "Can I return an item?" },
+        { inbox_id, id: 902, message_type: 1, sender: { type: "user" }, created_at: 110, content: "Bring the original receipt and the item." },
+      ] });
+    }
     if (url.endsWith("/agent_bots") && req.method === "GET") return json(200, []);
     if (url.endsWith("/agent_bots") && req.method === "POST") {
       return json(200, { id: 9, name: body.name, outgoing_url: body.outgoing_url, access_token: "bot-from-connect", secret: "hmac-from-connect" });
@@ -498,6 +506,32 @@ test("tools: server-bound parameters, no path tricks and no cross-site redirects
   assert.match(await runTool(moved, {}), /in transit/);
   const away = await addTool(tenant.id, { name: "away", description: "x", url: `${mock}/api-biz/away`, headers: { "X-Api-Key": "secret" } });
   assert.match(await runTool(away, {}), /redirected to another site/);
+});
+
+test("history uses a temporary personal token only for an explicitly matched server and authorized inbox", async () => {
+  calls.length = 0;
+  await updateSettings(slug, { inboxes: [1] });
+  const collect = (id: string, ...options: string[]) => promisify(execFile)(process.execPath, [
+    "--import", "tsx", "src/cli/index.ts", "-t", slug, "examples", "collect", "--json", "--chatwoot", id, ...options,
+  ], { env: { ...process.env, CHATWOOT_API_TOKEN: "history-token" } });
+  const fails = (match: RegExp) => (e: any) => {
+    assert.match(JSON.parse(e.stderr).error.message, match);
+    assert.doesNotMatch(e.stderr, /history-token/);
+    return true;
+  };
+  try {
+    await assert.rejects(collect("42", "--url", "https://different.example.org"), fails(/must match/));
+    assert.equal(calls.length, 0);
+    await assert.rejects(collect("42"), fails(/personal token/));
+    await assert.rejects(collect("43", "--url", mock), fails(/outside/));
+    const dry = await collect("42", "--url", mock, "--dry-run");
+    assert.deepEqual(JSON.parse(dry.stdout), { candidates: 1, duplicates: 0, new: 1, queued: 0 });
+    assert.equal(JSON.parse((await collect("42", "--url", mock)).stdout).queued, 1);
+    assert.equal((await getTenant(slug)).chatwoot_bot_token, "bot-tok");
+    assert.ok(calls.every(c => c.method === "GET"));
+  } finally {
+    await updateSettings(slug, { inboxes: null });
+  }
 });
 
 test("chatwoot connect validates the account, webhook and inbox choice before writing", async () => {

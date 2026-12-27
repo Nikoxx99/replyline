@@ -11,7 +11,8 @@ export function exampleTurns(id: number, messages: any[]) {
   return messages.filter(m => !m.private && m.message_type !== 2).map(m => {
     const valid = typeof m.content === "string" && !m.attachments?.length && m.status !== "failed" &&
       !m.content_attributes?.deleted && !m.content_attributes?.external_error && !m.template_params &&
-      !m.content_attributes?.template_params && !m.content_attributes?.replyline;
+      !m.content_attributes?.template_params && !m.content_attributes?.replyline &&
+      !m.content_attributes?.automation_rule_id && !m.content_attributes?.campaign_id && !m.campaign_id;
     const role = !valid ? "skip" : m.message_type === 0 && m.sender?.type === "contact" ? "customer" :
       m.message_type === 1 && m.sender?.type === "user" ? "human" : "skip";
     return { role, thread: String(id), content: valid ? String(m.content) : "", at: Number(m.created_at) * 1000 };
@@ -167,6 +168,7 @@ export class ChatwootAdmin {
   private readonly base: string;
   constructor(url: string, accountId: number, private token: string) { this.base = `${url.replace(/\/$/, "")}/api/v1/accounts/${accountId}`; }
   private req(method: string, path: string, body?: unknown) { return call(this.base, this.token, method, path, body, method !== "POST"); }
+  async listMessages(id: number): Promise<any[]> { return listOf(await this.req("GET", `/conversations/${id}/messages`)); }
   async inboxes(): Promise<{ id: number; name: string; channel_type: string }[]> {
     const data = await this.req("GET", "/inboxes");
     if (!Array.isArray(data) && !Array.isArray(data.payload)) {

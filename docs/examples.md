@@ -6,7 +6,7 @@ Use **Examples** in the tenant panel to build two independent sets of customer m
 
 - **New example** lets a reviewer write a fictional or de-identified exchange, including a case from a channel outside Replyline.
 - **Find examples** checks the latest 2,000 messages already stored for this tenant. Only collect material the tenant is allowed to process. A customer message must be immediately followed by a human reply in the same conversation within 24 hours. The minimum lengths are 10 and 20 characters respectively. Both need text and may contain up to 2,000 characters. Short messages, fragmented exchanges and voice-only conversations may require manual review outside the queue.
-- To read a selected Chatwoot conversation directly, pass its conversation number. Repeat the option for up to 100 conversations. This reads the message page returned by the bot API, which may only include recent messages. It skips notes and activity. Bots, unknown authors, failed messages and attachments interrupt a pair. Nothing is sent back to Chatwoot.
+- For Chatwoot history, use a personal access token from **Profile settings** with access to the selected conversations. Pass the tenant's Chatwoot server explicitly with `--url` and supply the token on standard input or through `CHATWOOT_API_TOKEN` for this command only. The token is never stored. The same options work with `faq learn --from-chatwoot`. Without `--url`, only the configured bot credential is used, which standard Chatwoot installations reject for history. Repeat `--chatwoot` for up to 100 conversations. This reads the message page returned by Chatwoot, which may only include recent messages. It skips notes and activity. Bots, unknown authors, failed messages and attachments interrupt a pair. Nothing is sent back to Chatwoot.
 - To import from other channels, prepare a UTF-8 JSON array of up to 1,000 pairs. Use a stable anonymous thread reference, unique across imports within this tenant, to keep related exchanges together. Leave out contact IDs and original transcripts.
 
 ```json
@@ -23,7 +23,7 @@ Run a dry run first to see counts without saving any pairs. Remove `--dry-run` t
 
 ```sh
 replyline -t demo examples collect --dry-run --json
-replyline -t demo examples collect --chatwoot 42 --chatwoot 57 --dry-run
+replyline -t demo examples collect --url https://chat.example.com --chatwoot 42 --chatwoot 57 --dry-run
 replyline -t demo examples import pairs.json --dry-run
 ```
 
