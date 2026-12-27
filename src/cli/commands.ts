@@ -13,6 +13,7 @@ import { resolveTenant, createTenant, updateTenant, updateSettings, listTenants,
 import { addDocument, updateDocument, deleteDocument, listDocuments, getDocument, search, upsertDocument } from "../core/knowledge.js";
 import { listFaqs, approveFaq, rejectFaq, learnFromConversation } from "../core/learning.js";
 import { queueExamples, recentPairs, selectPairs, listExamples, reviewExample, exportExamples } from "../core/examples.js";
+import { exportFeedback, importComparisons } from "../core/feedback.js";
 import { exampleTurns } from "../channels/chatwoot.js";
 import { saveMessage } from "../core/conversations.js";
 import { answer, classifyOption } from "../core/agent.js";
@@ -199,10 +200,12 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(Boolean(v.json), { name: t.name, slug: t.slug, webhook }, () => console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${webhook}`));
   },
   "tenant edit": async ({ args }) => {
-    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns whole-knowledge");
+    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns whole-knowledge review-replies");
     const slug = need(p, 0, "slug"), burst = numOpt(v["burst-seconds"]), quick = v["quick-reply-seconds"] === "none" ? null : numOpt(v["quick-reply-seconds"]);
     if (burst !== undefined && !(burst >= 0 && burst <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
     if (typeof quick === "number" && !(quick >= 0 && quick <= 60)) throw new Error("--quick-reply-seconds goes from 0 to 60, or none.");
+    const review = v["review-replies"];
+    if (review !== undefined && review !== "on" && review !== "off") throw new Error("--review-replies takes on or off.");
     const whole = v["whole-knowledge"] === "default" ? null : numOpt(v["whole-knowledge"]);
     if (typeof whole === "number" && !(whole >= 0)) throw new Error("--whole-knowledge takes a size in bytes, 0 to always search, or default.");
     if (v["handoff-priority"] && !["urgent", "high", "medium", "low", "none"].includes(v["handoff-priority"])) throw new Error("--handoff-priority: urgent, high, medium, low or none.");
@@ -225,6 +228,7 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       only_contacts: phones(v["only-contacts"]),
       max_bot_turns: numOpt(v["max-bot-turns"]), human_takeover: v["no-human-takeover"] ? false : v["human-takeover"] ? null : undefined,
       whole_knowledge_bytes: whole,
+      review_replies: review === undefined ? undefined : review === "on" ? true : null,
     };
     if (Object.values(settings).some((x) => x !== undefined)) t = await updateSettings(slug, settings);
     if (v.language) t = await setSearchLanguage(slug, v.language);
@@ -440,6 +444,25 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     const contents = JSON.stringify(rows, null, 2) + "\n";
     if (v.out) writeFileSync(v.out, contents, { mode: 0o600, flag: "wx" });
     else process.stdout.write(contents);
+  },
+  "feedback import": async ({ args, tenant }) => {
+    const { v, p } = parse(args, "dry-run?");
+    const raw = readFileSync(need(p, 0, "file"), "utf8").replace(/^\uFEFF/, "");
+    let data: unknown;
+    try { data = JSON.parse(raw); } catch { throw new Error("Invalid comparisons JSON."); }
+    const r = await importComparisons((await tenant()).id, data, v["dry-run"]);
+    print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));
+  },
+  "feedback export": async ({ args, tenant }) => {
+    const { v, p } = parse(args, "o:out");
+    const source = need(p, 0, "bot|comparisons");
+    if (source !== "bot" && source !== "comparisons") throw new Error("Choose bot or comparisons.");
+    if (!v.out) throw new Error("Choose a new private file with -o <file>.");
+    const t = await tenant();
+    if (source === "bot" && t.settings.review_replies !== true) throw new Error("Enable bot reply review for this tenant first.");
+    const rows = await exportFeedback(t.id, source);
+    writeFileSync(v.out, JSON.stringify(rows, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    print(v.json, { reviews: rows.length }, () => console.log(`${rows.length} reviews written. Check permission and remove personal data before reuse.`));
   },
   // ---------------- evals ----------------
   "eval add": async ({ args, tenant }) => {
