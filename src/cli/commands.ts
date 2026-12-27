@@ -104,6 +104,27 @@ async function adminToken() {
   throw new Error("Set CHATWOOT_API_TOKEN (Chatwoot → Profile settings → Access token) or pipe it on stdin. It is used once and never stored.");
 }
 
+/** Only send a personal token to the server the operator explicitly chose. */
+async function historyReader(t: Tenant, url?: string) {
+  if (!t.chatwoot_url || !t.chatwoot_account_id) throw new Error("Connect this tenant to Chatwoot first.");
+  if (url !== undefined && serverUrl(url, "--url") !== serverUrl(t.chatwoot_url, "Chatwoot URL"))
+    throw new Error("--url must match this tenant's Chatwoot server.");
+  const reader = url === undefined ? new ChatwootClient(t) :
+    new ChatwootAdmin(serverUrl(url, "--url"), t.chatwoot_account_id, await adminToken());
+  return async (id: number) => {
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error("Use a positive conversation number.");
+    const messages = await reader.listMessages(id).catch((err) => {
+      if (url === undefined && [401,403].includes(err.status))
+        throw new Error("Chatwoot needs a personal token to read history. Pass --url <Chatwoot server> and supply CHATWOOT_API_TOKEN or pipe the token on stdin.");
+      throw err;
+    });
+    const allowed = t.settings.inboxes;
+    if (Array.isArray(allowed) && allowed.length && messages.some(m => !allowed.includes(m.inbox_id)))
+      throw new Error("This conversation is outside the tenant's inboxes.");
+    return messages;
+  };
+}
+
 function describeStep(step: FlowStep) {
   const lines: string[] = [];
   for (const o of step.outputs) {
@@ -365,9 +386,10 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   "faq reject": async ({ args, tenant }) => { const f = await rejectFaq((await tenant()).id, need(parse(args).p, 0, "id")); console.log(`FAQ ${short(f.id)} rejected.`); },
   "faq learn": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "from-chatwoot?"), t = await tenant(), id = Number(need(p, 0, "conversation"));
+    const { v, p } = parse(args, "from-chatwoot? url"), t = await tenant(), id = Number(need(p, 0, "conversation"));
     if (v["from-chatwoot"]) {
-      for (const m of await new ChatwootClient(t).listMessages(id)) {
+      const readHistory = await historyReader(t, v.url);
+      for (const m of await readHistory(id)) {
         if (m.private || !m.content || ![0, 1].includes(m.message_type)) continue;
         await saveMessage(t.id, { conversationId: id, chatwootMessageId: m.id, role: m.message_type === 0 ? "customer" : m.sender?.type === "agent_bot" ? "bot" : "human", content: m.content, handled: true });
       }
@@ -376,13 +398,14 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     console.log(faqs.length ? `${plural(faqs.length, "FAQ")} proposed. Review them with: replyline faq pending` : "No reusable FAQ came out of it.");
   },
   "examples collect": async ({ args, tenant }) => {
-    const { v } = parse(args, "chatwoot* dry-run?"), t = await tenant();
+    const { v } = parse(args, "chatwoot* dry-run? url"), t = await tenant();
     const ids = (v.chatwoot ?? []).map(Number) as number[];
     if (ids.length > 100 || ids.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error("Supply up to 100 positive conversation numbers.");
+    if (v.url !== undefined && !ids.length) throw new Error("Pass --chatwoot <conversation> with --url.");
     const pairs = ids.length ? [] : await recentPairs(t.id);
     if (ids.length) {
-      const client = new ChatwootClient(t);
-      for (const id of new Set(ids)) pairs.push(...selectPairs(exampleTurns(id, await client.listMessages(id))));
+      const readHistory = await historyReader(t, v.url);
+      for (const id of new Set(ids)) pairs.push(...selectPairs(exampleTurns(id, await readHistory(id))));
     }
     const r = await queueExamples(t.id, ids.length ? "chatwoot" : "conversation", pairs, v["dry-run"]);
     print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));

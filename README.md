@@ -417,7 +417,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `tool add <name> -d --url [--method] [--param] [--header] [--bind] [--context] [--claim]` | Creates or replaces a call to the business API; `--context` loads it before every AI answer; `--claim` checks that answers saying it ran are true |
 | `tool import <file.json>` | Creates several from a JSON file |
 | `tool list / show / test / enable / disable / rm` | Manages tools |
-| `examples collect [--chatwoot <conversation>] [--dry-run]` | Find candidate exchanges in recent messages or selected Chatwoot conversations |
+| `examples collect [--chatwoot <conversation> --url <server>] [--dry-run]` | Find candidate exchanges in recent messages or selected Chatwoot conversations |
 | `examples import <file> [--dry-run]` | Queue de-identified question and answer pairs from any channel |
 | `examples list [--status <set>] [--search <text>] [--page <n>]` | Review 20 examples at a time |
 | `examples review <id> <training\|evaluation\|rejected> [--checked]` | Edit with `--question` and `--answer` before approval |
@@ -425,7 +425,7 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `faq pending [--status]` | Learned FAQs waiting for review |
 | `faq approve <id> [--question] [--answer]` | Fixes it if needed and adds it to the knowledge base |
 | `faq reject <id>` | Discards it |
-| `faq learn <conversation> [--from-chatwoot]` | Proposes FAQs from one conversation |
+| `faq learn <conversation> [--from-chatwoot --url <server>]` | Proposes FAQs from one conversation |
 | `eval add / import / export / list / rm` | Manages test questions |
 | `eval run [--min 0.9]` | Runs the evals and stores the result |
 | `eval history` | Results of the latest runs |
