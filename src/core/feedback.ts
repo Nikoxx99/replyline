@@ -48,8 +48,8 @@ const comparisons = "FROM reply_feedback f WHERE f.tenant_id=$1 AND f.message_id
 
 // Resolve context only for the selected page. For older rows, never present an inferred
 // neighbor as the exact input: a second customer message may have arrived mid-turn.
-async function items(tenantId: string, source: FeedbackSource, rated: boolean, offset: number, limit: number | null) {
-  const filter = ` AND f.ratings IS ${rated ? "NOT " : ""}NULL`;
+export async function items(tenantId: string, source: FeedbackSource, rated: boolean | null, offset: number, limit: number | null) {
+  const filter = rated === null ? "" : ` AND f.ratings IS ${rated ? "NOT " : ""}NULL`;
   const sql = source === "comparisons"
     ? `SELECT f.id,f.created_at,f.question,f.candidates,f.ratings,f.revision,false AS previous
        ${comparisons} ${filter} ORDER BY f.id DESC LIMIT $2 OFFSET $3`
@@ -83,16 +83,20 @@ export async function feedbackPage(tenantId: string, source: FeedbackSource, rat
   return { ...counts, size, position, item };
 }
 
-export async function rateReply(tenantId: string, source: FeedbackSource, id: string, revision: number, values: Rating[]) {
-  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n ||
-      !Number.isSafeInteger(revision) || revision < 0 || revision >= 2147483647 ||
-      values.length !== (source === "bot" ? 1 : 2)) throw new ExampleError("Invalid review.");
-  const ratings = values.map(({ rating, correction }) => {
+export function validateRatings(values: Rating[]): Rating[] {
+  return values.map<Rating>(({ rating, correction }) => {
     if (rating === "good" || rating === "bad") return { rating };
     if (rating !== "corrected") throw new ExampleError("Choose a rating for each reply.");
     if (!correction?.trim()) throw new ExampleError("Write the reply you would send.");
     return { rating, correction: maskExample(correction) };
   });
+}
+
+export async function rateReply(tenantId: string, source: FeedbackSource, id: string, revision: number, values: Rating[]) {
+  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n ||
+      !Number.isSafeInteger(revision) || revision < 0 || revision >= 2147483647 ||
+      values.length !== (source === "bot" ? 1 : 2)) throw new ExampleError("Invalid review.");
+  const ratings = validateRatings(values);
   const args = [tenantId, id, JSON.stringify(ratings), revision];
   const r = source === "bot" && revision === 0
     ? await query(`INSERT INTO reply_feedback(tenant_id,message_id,ratings,revision,reviewed_at)
@@ -103,19 +107,24 @@ export async function rateReply(tenantId: string, source: FeedbackSource, id: st
   if (!r.rowCount) throw new ExampleError("This review changed or is unavailable. Reload before rating it.");
 }
 
+export function preferencePairs(replies: (Rating & {text: string})[]) {
+  const preferences: { chosen: string; rejected: string }[] = [];
+  const add = (chosen: string, rejected: string) => {
+    if (normalize(chosen) !== normalize(rejected))
+      preferences.push({ chosen, rejected });
+  };
+  for (const r of replies) if (r.correction) add(r.correction, r.text);
+  const good = replies.find(r => r.rating === "good"), bad = replies.find(r => r.rating === "bad");
+  if (good && bad) add(good.text, bad.text);
+  return preferences;
+}
+
 /** Private review material, not approved training data. Ties never imply a preference. */
 export async function exportFeedback(tenantId: string, source: FeedbackSource) {
   const rows = await items(tenantId, source, true, 0, null);
   return rows.map(({ question, candidates, ratings, previous, shortened }) => {
     const replies = candidates.map((c,i) => ({ ...c, ...ratings![i] }));
-    const preferences: { chosen: string; rejected: string }[] = [];
-    const add = (chosen: string, rejected: string) => {
-      if (question && !previous && !shortened && normalize(chosen) !== normalize(rejected))
-        preferences.push({ chosen, rejected });
-    };
-    for (const r of replies) if (r.correction) add(r.correction, r.text);
-    const good = replies.find(r => r.rating === "good"), bad = replies.find(r => r.rating === "bad");
-    if (good && bad) add(good.text, bad.text);
+    const preferences = question && !previous && !shortened ? preferencePairs(replies) : [];
     return { question, previous, shortened, replies, preferences };
   });
 }

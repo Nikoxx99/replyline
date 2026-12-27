@@ -24,6 +24,7 @@ import { generateKey } from "../src/core/secrets.js";
 import { countPlaintext, reencryptAll } from "../src/core/secret-store.js";
 import { handleEvent, createApp } from "../src/channels/webhook.js";
 
+import * as reviews from "../src/core/reviews.js";
 // ---------- fake server ----------
 type Call = { method: string; url: string; auth?: string; body: any };
 const calls: Call[] = [];
@@ -573,4 +574,85 @@ test("editing a document rebuilds its search", async () => {
   const d = (await listDocuments(tenant.id)).find((x) => x.title === "Payment methods")!;
   await updateDocument(tenant.id, d.id, { content: "We accept cards, bank transfers, PayPal and Apple Pay." });
   assert.equal((await search(tenant.id, "Apple Pay"))[0].title, "Payment methods");
+});
+
+test("review rounds limit access, keep votes independent and require an explicit decision", async () => {
+  const app = createApp(), t = await createTenant({slug:slug+"-review",name:"Willow Clinic"});
+  try {
+    const root = "/panel/"+t.slug, path = root+"/feedback/rounds";
+    const admin = {cookie:"rl_panel="+await rotatePanelToken(t.slug)};
+    const post = (url:string,headers:Record<string,string>,body:Record<string,string>)=>
+      app.request(url,{method:"POST",headers,body:new URLSearchParams(body).toString()});
+    const csrfOf = (body:string)=>body.match(/name="csrf" value="([^"]+)"/)![1];
+    const csrf = csrfOf(await (await app.request(path,{headers:admin})).text());
+    const created = await post(path,admin,{csrf,action:"create",name:"Scheduling"});
+    const url = created.headers.get("location")!, round = url.split("=")[1];
+    assert.ok(reviews.uuid(round));
+    await importComparisons(t.id,[{question:"Do you have an opening?",candidates:[{text:"First",label:"Model One"},{text:"Second",label:"Model Two"}]}]);
+    const pair = (await feedbackPage(t.id,"comparisons",false,1)).item;
+    const draft = {id:pair.id,question:"Can I reschedule?",replies:["Which day works best?","Already booked."]};
+    const add = url+"&add=comparisons";
+    assert.equal((await post(add,admin,{csrf,action:"add"})).status,422);
+    assert.equal((await app.request(url+"&add=bot",{headers:admin})).status,403);
+    assert.equal(await reviews.addCases(tenant.id,round,"comparisons",[draft]),0);
+    assert.equal(await reviews.addCases(t.id,round,"comparisons",[draft]),1);
+    assert.equal(await reviews.addCases(t.id,round,"comparisons",[draft]),0);
+    const id = (await reviews.results(t.id,round,1))[0].id;
+    const invite = await post(url+"&view=team",admin,{csrf,action:"invite",name:"Alex"});
+    const [,portal,token] = (await invite.text()).match(/value="(\/panel\/[^"]+\/review\/[a-f0-9-]+)#([\w-]+)"/)!;
+    const reviewer = portal.split("/").pop()!;
+    assert.equal((await app.request(portal,{headers:admin})).status,401);
+    assert.equal((await post(portal,{origin:"https://wrong.invalid",host:"workspace"},{key:token})).status,403);
+    const login = await post(portal,{},{key:token});
+    assert.equal(login.status,302);
+    const cookie = login.headers.get("set-cookie")!;
+    assert.match(cookie,/HttpOnly/);
+    const me = {cookie:cookie.split(";")[0]};
+    assert.equal((await app.request(path,{headers:me})).status,401);
+    assert.equal(await reviews.access(tenant.id,reviewer,token),undefined);
+    const page = await (await app.request(portal,{headers:me})).text();
+    const reviewerCsrf = csrfOf(page);
+    assert.match(page,/Can I reschedule/);
+    assert.doesNotMatch(page,/FAQs|an opening|Model One|Model Two|Bot replies/);
+    if (process.env.REVIEW_PREVIEW_FILE) writeFileSync(process.env.REVIEW_PREVIEW_FILE,page.replaceAll(reviewerCsrf,""));
+    const input = {csrf:reviewerCsrf,id,revision:"0",size:"2",verdict:"rated",rating0:"good",rating1:"bad",note:"private comment"};
+    assert.equal((await post(portal,me,{...input,csrf})).status,403);
+    assert.equal((await post(portal,me,input)).status,302);
+    assert.equal((await post(portal,me,input)).status,422);
+    const bob = await reviews.invite(t.id,round,"Blair"), access = (await reviews.access(t.id,bob.id,bob.token))!;
+    const second = await reviews.assignment(access,false,1);
+    assert.equal(second.item.ratings,null);
+    assert.equal(second.item.note,null);
+    const ratings = [{rating:"bad"},{rating:"good"}] as const;
+    const elsewhere = await reviews.createRound(t.id,"Elsewhere");
+    await reviews.addCases(t.id,elsewhere,"comparisons",[draft]);
+    const other = (await reviews.results(t.id,elsewhere,1))[0];
+    await assert.rejects(reviews.vote(access,other.id,0,"rated",[...ratings],""));
+    await assert.rejects(reviews.vote(access,id,0,"unsafe",[...ratings],""));
+    await reviews.vote(access,id,0,"unsafe",[...ratings],"Unsupported guarantee");
+    await assert.rejects(reviews.decide(t.id,round,id,2,reviewer),/safety flags/);
+    assert.deepEqual(await reviews.approvedReviews(t.id,round),[]);
+    await reviews.vote(access,id,1,"unsure",[...ratings],"");
+    assert.equal((await reviews.results(t.id,round,1,true)).length,1);
+    await assert.rejects(reviews.decide(t.id,round,id,3,bob.id));
+    await reviews.vote(access,id,2,"rated",[...ratings],"");
+    assert.equal((await reviews.results(t.id,round,1,true)).length,1);
+    await assert.rejects(reviews.decide(t.id,round,id,3,reviewer));
+    await reviews.decide(t.id,round,id,4,reviewer);
+    await assert.rejects(reviews.vote(access,id,3,"rated",[...ratings],""));
+    const data = await reviews.approvedReviews(t.id,round);
+    assert.deepEqual(data[0].preferences,[{chosen:draft.replies[0],rejected:draft.replies[1]}]);
+    assert.doesNotMatch(JSON.stringify(data),/Alex|Blair|private comment/);
+    assert.deepEqual(await reviews.approvedReviews(tenant.id,round),[]);
+    assert.equal((await feedbackPage(t.id,"comparisons",false,1)).size,1);
+    const next = await reviews.invite(t.id,round,"",reviewer);
+    assert.equal((await app.request(portal,{headers:me})).status,401);
+    assert.ok(await reviews.access(t.id,reviewer,next.token));
+    await reviews.revoke(t.id,round,reviewer);
+    assert.equal(await reviews.access(t.id,reviewer,next.token),undefined);
+    await query("UPDATE reviewers SET expires_at=now() WHERE tenant_id=$1 AND round_id=$2 AND id=$3",[t.id,round,bob.id]);
+    assert.equal(await reviews.access(t.id,bob.id,bob.token),undefined);
+  } finally {
+    await query("DELETE FROM tenants WHERE id=$1",[t.id]);
+  }
 });
