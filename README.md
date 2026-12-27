@@ -364,6 +364,7 @@ pnpm replyline tenant panel my-shop --base-url https://bot.myshop.com
 
 It prints a private link for the tenant. Opening it starts a 30-day session in that browser. Creating another link invalidates the previous one and closes open sessions. The panel has:
 
+- **Examples**: [find human replies](docs/examples.md), edit the exchange, then choose training, evaluation or rejection. This queue is separate from live knowledge.
 - **FAQs**: the learned ones, to fix and approve or reject one by one or in bulk.
 - **Metrics**: conversations, resolved without a human, handoff reasons, most used documents and **unanswered questions**, which you can answer right there so the agent uses the answer from then on.
 - **Evals**: the result of the last run and a button to run them.
@@ -416,6 +417,11 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `tool add <name> -d --url [--method] [--param] [--header] [--bind] [--context] [--claim]` | Creates or replaces a call to the business API; `--context` loads it before every AI answer; `--claim` checks that answers saying it ran are true |
 | `tool import <file.json>` | Creates several from a JSON file |
 | `tool list / show / test / enable / disable / rm` | Manages tools |
+| `examples collect [--chatwoot <conversation>] [--dry-run]` | Find candidate exchanges in recent messages or selected Chatwoot conversations |
+| `examples import <file> [--dry-run]` | Queue de-identified question and answer pairs from any channel |
+| `examples list [--status <set>] [--search <text>] [--page <n>]` | Review 20 examples at a time |
+| `examples review <id> <training\|evaluation\|rejected> [--checked]` | Edit with `--question` and `--answer` before approval |
+| `examples export <training\|evaluation> [-o file]` | Export approved pairs only, as JSON |
 | `faq pending [--status]` | Learned FAQs waiting for review |
 | `faq approve <id> [--question] [--answer]` | Fixes it if needed and adds it to the knowledge base |
 | `faq reject <id>` | Discards it |

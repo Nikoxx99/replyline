@@ -39,9 +39,26 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          PANEL_PREVIEW_FILE: ${{ runner.temp }}/examples.html
       - run: pnpm build
       - run: node dist/cli/index.js --help && node dist/cli/index.js secrets generate-key >/dev/null
       - run: pnpm smoke
+      - name: Capture the review queue with fictional data
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}
+        run: |
+          google-chrome --headless --window-size=1920,1080 --screenshot=desktop.png "file://$PWD/examples.html"
+          google-chrome --headless --force-dark-mode --window-size=390,844 --screenshot=mobile.png "file://$PWD/examples.html"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: examples-panel
+          path: |
+            ${{ runner.temp }}/desktop.png
+            ${{ runner.temp }}/mobile.png
+          if-no-files-found: error
+          retention-days: 14
 
   onboarding:
     runs-on: ubuntu-latest

@@ -6,6 +6,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ConversationState, MessageTemplate } from "../core/turn.js";
 import type { Tenant } from "../core/tenants.js";
 
+/** Keep only verifiable public speakers. Other messages break adjacency. */
+export function exampleTurns(id: number, messages: any[]) {
+  return messages.filter(m => !m.private && m.message_type !== 2).map(m => {
+    const valid = typeof m.content === "string" && !m.attachments?.length && m.status !== "failed" &&
+      !m.content_attributes?.deleted && !m.content_attributes?.external_error && !m.template_params &&
+      !m.content_attributes?.template_params && !m.content_attributes?.replyline;
+    const role = !valid ? "skip" : m.message_type === 0 && m.sender?.type === "contact" ? "customer" :
+      m.message_type === 1 && m.sender?.type === "user" ? "human" : "skip";
+    return { role, thread: String(id), content: valid ? String(m.content) : "", at: Number(m.created_at) * 1000 };
+  });
+}
+
 export class ChatwootError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
