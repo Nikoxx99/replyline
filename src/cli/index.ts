@@ -3,7 +3,7 @@
 // Fast paths (`--help`, `--version`, `secrets generate-key`, `serve`) avoid loading unrelated CLI modules.
 import { parseArgs } from "node:util";
 
-export const VERSION = "0.14.1";
+export const VERSION = "0.15.0";
 
 const HELP = `Usage: replyline [options] [command]
 
@@ -25,6 +25,7 @@ Commands:
   tool                    business API tools (add, import, list, show, test, enable, disable, rm)
   faq                     learned FAQs (pending, approve, reject, learn)
   examples                human-reviewed pairs (collect, import, list, review, export)
+  feedback                reply ratings and blind comparisons (import, export)
   eval                    automated evals (add, import, export, list, rm, run, history)
   metrics                 resolution without a human, handoff reasons and unanswered questions
   ask <text...>           asks the agent from the terminal

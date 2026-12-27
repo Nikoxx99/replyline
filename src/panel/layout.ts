@@ -10,6 +10,9 @@ const ICONS: Record<string, string> = {
   flask: '<path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21.5h11.6a2 2 0 0 0 1.7-3L14 9V3"/>',
   play: '<path d="m6 4 14 8-14 8z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  up: '<path d="M7 10v11H3V10h4l5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2l-2 8a2 2 0 0 1-2 2H7"/>',
+  down: '<path transform="rotate(180 12 12)" d="M7 10v11H3V10h4l5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2l-2 8a2 2 0 0 1-2 2H7"/>',
+  edit: '<path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
   alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
 };
 
@@ -45,10 +48,29 @@ details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:n
 .example-tabs .active{border-color:var(--accent);color:var(--text)}.example-tabs b{font-weight:500;font-size:12px;background:var(--line);border-radius:12px;padding:1px 7px}
 .example-search{flex-wrap:nowrap}.example-search input{min-width:0;flex:1;width:235px}
 @media(max-width:800px){.bar.example-heading .grow{flex:0 0 100%}.example-heading a{flex:1;justify-content:center}.example-fields{grid-template-columns:1fr}.example-tabs{display:grid;grid-template-columns:1fr 1fr;width:100%}.example-tabs a{justify-content:space-between}.example-row label,.example-search{width:100%;flex-basis:100%}.example-row .btn{flex:1;justify-content:center}}
+.feedback{max-width:1120px;margin:auto}.feedback-source,.feedback-progress,.feedback-actions,.feedback-pager{display:flex;align-items:center;gap:10px}
+.feedback-source{padding:3px;gap:3px;border-radius:10px;background:var(--line)}.feedback-source a{font-weight:500;color:var(--muted);padding:6px 14px;border-radius:7px}.feedback-source a[aria-current]{color:var(--text);background:var(--surface);box-shadow:0 1px 3px #0001}
+.feedback-progress,.feedback-note{font-size:13px;color:var(--muted)}.feedback-progress progress{width:110px;height:8px;appearance:none;border:none;border-radius:8px;overflow:hidden;background:var(--line)}
+.feedback-progress progress::-webkit-progress-bar{background:var(--line)}.feedback-progress progress::-webkit-progress-value{background:var(--accent)}
+.feedback-progress progress::-moz-progress-bar{background:var(--accent)}
+.feedback-prompt{padding:16px 4px 22px}.feedback-prompt .feedback-text{font-weight:550;font-size:18px}
+.feedback-text{overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.6;margin-top:8px}
+.feedback-replies{display:grid;gap:16px;margin-bottom:18px;grid-template-columns:minmax(0,1fr)}.feedback-replies.paired{grid-template-columns:repeat(2,minmax(0,1fr))}
+.feedback .example{display:flex;flex-direction:column;padding:20px;margin:0}.feedback h2{margin:0}.feedback .example-row{overflow-wrap:anywhere}.feedback .example .feedback-text{flex:1;margin-bottom:22px;font-size:15px}
+.feedback fieldset{display:flex;gap:8px;flex-wrap:wrap;border:none;min-width:0;margin:0;padding:16px 0 0;border-top:1px solid var(--line)}
+.choice{position:relative;display:flex;align-items:center;justify-content:center;font-weight:500;gap:6px;padding:8px 14px;border-radius:var(--r);border:1px solid var(--line);cursor:pointer}
+.choice:hover{border-color:var(--faint)}.choice input{position:absolute;opacity:0;width:100%;height:100%;cursor:pointer;margin:0;inset:0}
+.choice:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.choice:has(:checked){border-color:currentColor}.choice.good:has(:checked){background:var(--ok-bg);color:var(--ok)}.choice.bad:has(:checked){background:var(--bad-bg);color:var(--bad)}.choice.corrected:has(:checked){color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.feedback .revision{width:100%;font-weight:500;margin-top:8px}.feedback .revision textarea{margin-top:6px;display:block;font-weight:400}
+.feedback fieldset:not(:has(.corrected :checked)) .revision{display:none}
+.feedback-actions{justify-content:space-between;flex-wrap:wrap}.feedback-actions .btn{height:38px;justify-content:center}.feedback-note{margin-top:20px}
+@media(max-width:900px){header .wrap{gap:6px}nav a{padding:6px 8px}.brand{min-width:0}.feedback .example{padding:14px}.choice{padding:9px 8px;flex:1}}
+@media(max-width:760px){nav a span{display:none}.feedback-replies.paired{grid-template-columns:minmax(0,1fr)}.feedback-source,.feedback-actions .primary{width:100%}.feedback-source a{text-align:center;flex:1}.feedback .example-tabs{display:flex}.feedback .example-tabs a{justify-content:center;flex:1}.feedback .bar{gap:8px}.feedback-progress{width:100%;justify-content:space-between}.feedback-progress progress{flex:1}.feedback-pager{width:100%;justify-content:center}.feedback-prompt{padding:8px 0 16px}.feedback-prompt .feedback-text{font-size:16px}.feedback fieldset{gap:6px}.choice{padding:10px 5px}.feedback-actions .primary{height:44px}}
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
 @media (max-width:640px){.wrap{padding:0 var(--s4)}header .wrap{gap:var(--s3)}nav a{padding:6px var(--s2)}nav a span{display:none}.brand{max-width:none;flex:1;min-width:0}.sticky .row .grow{display:none}.sticky .row .btn{flex:1;justify-content:center}table.cards thead{display:none}table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}table.cards tr{border-bottom:1px solid var(--line);padding:var(--s2) 0}table.cards td{border:0;padding:6px var(--s3);text-align:left}table.cards td.sel{width:auto}.m-only{display:inline;color:var(--muted)}table.cards td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);font-weight:600}.meter{grid-template-columns:110px 1fr 40px}.kpi b{font-size:22px}}`;
 
-export type Tab = "faqs" | "examples" | "metrics" | "evals";
+export type Tab = "faqs" | "examples" | "feedback" | "metrics" | "evals";
 
 export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab; body: HtmlSafe; flash?: { text: string; bad?: boolean } }) {
   const base = `/panel/${encodeURIComponent(opts.slug)}`;
@@ -57,7 +79,7 @@ export function page(opts: { title: string; tenantName: string; slug: string; ta
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F6FEB'/%3E%3Cpath transform='translate(6 5) scale(1)' fill='%23FFFFFF' fill-rule='evenodd' d='M0 0H13a7.5 7.5 0 0 1 1.85 14.77L21 22h-7l-5.5-7H5v5H3l-3 2.75ZM2 7.5l6 5V10h5a2.5 2.5 0 0 0 0-5H8V2.5Z'/%3E%3C/svg%3E">
 <meta name="referrer" content="same-origin"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
-<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div><nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
+<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div><nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("feedback", "Feedback", "up")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
 <main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
 }
 

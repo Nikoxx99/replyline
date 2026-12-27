@@ -8,6 +8,7 @@ import { addDocument } from "../core/knowledge.js";
 import { listCases, listRuns, runEvals } from "../core/evals.js";
 import { cookieHeader, html, htmlRes, raw, redirect, textRes, type HttpReq, type HttpRes } from "../channels/http.js";
 import { examplesPanel } from "./examples.js";
+import { feedbackPanel } from "./feedback.js";
 import { page, icon, fmtDate } from "./layout.js";
 
 const COOKIE = "rl_panel";
@@ -28,7 +29,7 @@ const FLASH: Record<string, { text: string; bad?: boolean }> = {
 const isHttps = (req: HttpReq) => req.header("x-forwarded-proto") === "https" || new URL(req.url).protocol === "https:";
 
 export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
-  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|metrics|knowledge|evals))?$/);
+  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|feedback|metrics|knowledge|evals))?$/);
   if (!m) return textRes("Not Found", 404);
   const slug = decodeURIComponent(m[1]), section = m[2];
   const base = `/panel/${encodeURIComponent(slug)}`;
@@ -41,7 +42,7 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
       return htmlRes(html`<!doctype html><meta charset="utf-8"><title>Invalid link</title>
 <p style="font-family:system-ui;padding:32px">This link is not valid or was replaced. Get a new one with <code>replyline tenant panel ${slug}</code>.</p>`, 401);
     }
-    return redirect(`${base}/faqs`, {
+    return redirect(req.query.get("tab") === "feedback" ? `${base}/feedback` : `${base}/faqs`, {
       "set-cookie": cookieHeader(COOKIE, token!, { path: base, httpOnly: true, sameSite: "Strict", secure: isHttps(req), maxAge: 60 * 60 * 24 * 30 }),
     });
   }
@@ -65,6 +66,7 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
   }
 
   if (section === "examples" && (req.method === "GET" || form)) return examplesPanel(t, req, csrfField, form);
+  if (section === "feedback" && (req.method === "GET" || form)) return feedbackPanel(t, req, csrfField, form);
 
   // ---------- FAQs ----------
 

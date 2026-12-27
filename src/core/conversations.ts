@@ -177,8 +177,8 @@ export async function commitTurn(tenantId: string, conversationId: number, opts:
   await query(
     `WITH
        bot AS (
-         INSERT INTO messages (tenant_id, conversation_id, role, content, handled)
-         SELECT $1, $2, 'bot', $3::text, true WHERE $3::text IS NOT NULL
+         INSERT INTO messages (tenant_id, conversation_id, role, content, handled, reply_to_ids)
+         SELECT $1, $2, 'bot', $3::text, true, $4::bigint[] WHERE $3::text IS NOT NULL
        ),
        handled AS (
          UPDATE messages SET handled=true

@@ -365,6 +365,7 @@ pnpm replyline tenant panel my-shop --base-url https://bot.myshop.com
 It prints a private link for the tenant. Opening it starts a 30-day session in that browser. Creating another link invalidates the previous one and closes open sessions. The panel has:
 
 - **Examples**: [find human replies](docs/examples.md), edit the exchange, then choose training, evaluation or rejection. This queue is separate from live knowledge.
+- **Feedback** lets you [rate bot replies and compare two answers blind](docs/feedback.md). Save a rewrite, revisit a rating or export preferences for review.
 - **FAQs**: the learned ones, to fix and approve or reject one by one or in bulk.
 - **Metrics**: conversations, resolved without a human, handoff reasons, most used documents and **unanswered questions**, which you can answer right there so the agent uses the answer from then on.
 - **Evals**: the result of the last run and a button to run them.
@@ -422,6 +423,9 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `examples list [--status <set>] [--search <text>] [--page <n>]` | Review 20 examples at a time |
 | `examples review <id> <training\|evaluation\|rejected> [--checked]` | Edit with `--question` and `--answer` before approval |
 | `examples export <training\|evaluation> [-o file]` | Export approved pairs only, as JSON |
+| `tenant edit <slug> --review-replies on\|off` | Enable or hide stored bot replies in Feedback (off by default) |
+| `feedback import <file> [--dry-run]` | Queue blind comparisons |
+| `feedback export <bot\|comparisons> -o <new-file>` | Save ratings, rewrites and eligible preference pairs privately |
 | `faq pending [--status]` | Learned FAQs waiting for review |
 | `faq approve <id> [--question] [--answer]` | Fixes it if needed and adds it to the knowledge base |
 | `faq reject <id>` | Discards it |

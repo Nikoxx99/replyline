@@ -13,6 +13,8 @@ import { loadFile, crawl } from "../src/core/ingest.js";
 import { answer, DEFAULT_HANDOFF_MESSAGE } from "../src/core/agent.js";
 import { addTool, runTool, getTool } from "../src/core/tools.js";
 import { exampleTurns } from "../src/channels/chatwoot.js";
+import { exportFeedback, feedbackPage, importComparisons, rateReply } from "../src/core/feedback.js";
+import { commitTurn, saveMessage } from "../src/core/conversations.js";
 import { queueExamples, exportExamples, reviewExample, listExamples, selectPairs } from "../src/core/examples.js";
 import { listFaqs } from "../src/core/learning.js";
 import { getMetrics } from "../src/core/metrics.js";
@@ -488,6 +490,82 @@ test("examples require review, isolate tenants, mask identifiers and keep evalua
     writeFileSync(process.env.PANEL_PREVIEW_FILE, (await (await app.request(path,{headers})).text()).replaceAll(csrf,""));
   }
   assert.deepEqual(await exportExamples(id,"training"),[]);
+  await refresh();
+});
+
+test("feedback keeps live bursts and blind comparisons private, editable and separate", async () => {
+  const app = createApp(), path = `/panel/${slug}/feedback`;
+  const token = await rotatePanelToken(slug), headers = { cookie: "rl_panel=" + token };
+  const get = async (params: string) => (await app.request(path + params, { headers })).text();
+  const post = (params: string, fields: Record<string,string>) => app.request(path + params, {
+    method: "POST", headers, body: new URLSearchParams(fields).toString(),
+  });
+  const login = await app.request(`/panel/${slug}?token=${token}&tab=feedback`);
+  assert.equal(login.headers.get("location"),path);
+  const id = tenant.id, conversationId = -10501;
+  const customer = (content: string) => saveMessage(id, { conversationId, role: "customer", content });
+  const first = (await customer("I'd like to reschedule."))!;
+  const second = (await customer("Friday at person@example.org <script>"))!;
+  await customer("Newer text while the bot was thinking");
+  await commitTurn(id, conversationId, { botReply: "Would the afternoon work? 1234567890", burstIds: [first,second] });
+  const live = "?source=bot", pair = "?source=comparisons";
+  assert.equal((await app.request(path)).status,401);
+  assert.match(await get(live),/review is off/);
+  assert.doesNotMatch(await get(live),/reschedule/);
+  await updateSettings(slug, { review_replies:true });
+  const page = await get(live);
+  assert.match(page,/reschedule\.\nFriday at \[email\] &lt;script&gt;/);
+  assert.doesNotMatch(page,/Newer text|1234567890|person@example/);
+  const csrf = page.match(/name="csrf" value="([^"]+)"/)![1];
+  const messageId = page.match(/name="id" value="(\d+)"/)![1];
+  const fields = { source:"bot", revision:"0", id:messageId, rating0:"corrected", correction0:"Friday works. Ask me at person@example.org." };
+  assert.equal((await post(live,fields)).status,403);
+  assert.equal((await post(live,{...fields,csrf,correction0:" "})).status,422);
+  assert.equal((await post(live,{...fields,csrf,id:String(first)})).status,422);
+  assert.equal((await post(live,{...fields,csrf})).status,302);
+  assert.equal((await post(live,{...fields,csrf,rating0:"bad"})).status,422);
+  const [saved] = await exportFeedback(id,"bot");
+  assert.deepEqual(saved.preferences,[{chosen:"Friday works. Ask me at [email]",rejected:"Would the afternoon work? [number]"}]);
+  assert.match(await get(live+"&view=reviewed"),/Ask me at \[email\]/);
+  assert.equal((await post(live,{...fields,csrf,rating0:"good",revision:"1"})).status,302);
+  assert.deepEqual((await exportFeedback(id,"bot"))[0].replies[0], {label:"Bot",text:"Would the afternoon work? [number]",rating:"good"});
+  const candidates = [{label:"Model One",text:"What day and time would work better for you? I can check the schedule."},
+    {label:"Model Two",text:"Your appointment has been moved to Monday morning."}];
+  const data = { question:"Can I move my Friday appointment?", candidates };
+  assert.equal((await importComparisons(id,[data],true)).queued,0);
+  assert.equal((await importComparisons(id,[data,{...data,candidates:[...candidates].reverse()}])).queued,1);
+  const blind = await get(pair);
+  if (process.env.FEEDBACK_PREVIEW_FILE) writeFileSync(process.env.FEEDBACK_PREVIEW_FILE,blind.replaceAll(csrf,""));
+  assert.doesNotMatch(blind,/Model One|Model Two/);
+  assert.match(blind,/I can check the schedule/);
+  const comparisonId = blind.match(/name="id" value="(\d+)"/)![1];
+  const other = await createTenant({slug:slug+"-other",name:"Other"});
+  try {
+    assert.equal((await feedbackPage(other.id,"comparisons",false,1)).total,0);
+    await assert.rejects(rateReply(other.id,"comparisons",comparisonId,0,[{rating:"good"},{rating:"bad"}]));
+    await assert.rejects(rateReply(other.id,"bot",messageId,0,[{rating:"good"}]));
+  } finally {
+    await query("DELETE FROM tenants WHERE id=$1",[other.id]);
+  }
+  const votes = {csrf,source:"comparisons",revision:"0",id:comparisonId,rating0:"good",rating1:"bad"};
+  assert.equal((await post(pair,{...votes,rating1:"maybe"})).status,422);
+  assert.equal((await post(pair,votes)).status,302);
+  assert.match(await get(pair),/All caught up/);
+  assert.match(await get(pair+"&view=reviewed"),/Model One/);
+  const [review] = await exportFeedback(id,"comparisons");
+  assert.deepEqual(review.preferences,[{chosen:review.replies[0].text,rejected:review.replies[1].text}]);
+  assert.equal((await post(pair,{...votes,rating1:"good",revision:"1"})).status,302);
+  assert.deepEqual((await exportFeedback(id,"comparisons"))[0].preferences,[]);
+  await customer("A question from before the upgrade");
+  const legacy = await saveMessage(id,{conversationId,role:"bot",content:"Legacy reply"});
+  await rateReply(id,"bot",String(legacy),0,[{rating:"corrected",correction:"Better reply"}]);
+  const [older] = await exportFeedback(id,"bot");
+  assert.equal(older.question,"A question from before the upgrade");
+  assert.equal(older.previous,true);
+  assert.deepEqual(older.preferences,[]);
+  assert.deepEqual(await exportExamples(id,"training"),[]);
+  await updateSettings(slug,{review_replies:null});
+  assert.equal((await post(live,{...fields,csrf,revision:"2"})).status,422);
   await refresh();
 });
 

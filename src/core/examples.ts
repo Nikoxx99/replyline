@@ -13,7 +13,7 @@ export class ExampleError extends Error {}
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 const key = (...s: string[]) => createHash("sha256").update(JSON.stringify(s)).digest("hex");
 
-function mask(input: unknown) {
+export function maskExample(input: unknown) {
   if (typeof input !== "string" || !input.trim() || input.length > 2000)
     throw new ExampleError("Use 1 to 2,000 characters for each message.");
   const text = redact(clean(input).trim().replace(/(?:https?:\/\/|www\.)\S+/gi, "[link]"))
@@ -27,7 +27,7 @@ export function parsePairs(input: unknown): Pair[] {
   return input.map((p) => {
     if (!p || (p.thread !== undefined && (typeof p.thread !== "string" || !p.thread.trim() || p.thread.length > 200)))
       throw new ExampleError("Use a short anonymous thread reference.");
-    return { question: mask(p.question), answer: mask(p.answer), thread: p.thread };
+    return { question: maskExample(p.question), answer: maskExample(p.answer), thread: p.thread };
   });
 }
 
@@ -101,8 +101,8 @@ export async function reviewExample(tenantId: string, id: string, action: string
       if (!reject && row.thread_key && (await c.query(
         "SELECT 1 FROM examples WHERE tenant_id=$1 AND thread_key=$2 AND status IN ('training','evaluation') AND status<>$3 LIMIT 1",
         [tenantId,row.thread_key,action])).rowCount) throw new ExampleError("Keep this conversation in one set.");
-      const question = reject ? "" : mask(edits.question ?? row.question);
-      const answer = reject ? "" : mask(edits.answer ?? row.answer);
+      const question = reject ? "" : maskExample(edits.question ?? row.question);
+      const answer = reject ? "" : maskExample(edits.answer ?? row.answer);
       await c.query(`UPDATE examples SET status=$3,question=$4,answer=$5,reviewed_at=now(),reviewed_by=$6,question_key=$7
         WHERE tenant_id=$1 AND id=$2`, [tenantId,id,action,question,answer,by,reject ? null : key(tenantId,normalize(question))]);
     });
