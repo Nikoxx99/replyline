@@ -6,6 +6,7 @@ const ICONS: Record<string, string> = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+  examples: '<path d="M4 4h16v16H4zM8 9h8M8 13h4m2 2 2 2 4-5"/>',
   flask: '<path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21.5h11.6a2 2 0 0 0 1.7-3L14 9V3"/>',
   play: '<path d="m6 4 14 8-14 8z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -34,19 +35,29 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .flash{display:flex;gap:var(--s2);align-items:center;padding:var(--s3) var(--s4);border-radius:var(--r);margin-bottom:var(--s4);background:var(--ok-bg);color:var(--ok)}.flash.bad{background:var(--bad-bg);color:var(--bad)}
 details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:nowrap}details summary::-webkit-details-marker{display:none}details[open] summary{margin-bottom:var(--s2)}
 .sticky{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding:var(--s3) 0;margin-top:var(--s4)}.sticky .row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}.sticky .row .grow{flex:1}.reply{white-space:pre-wrap;max-width:60ch}
+.example{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:var(--s4);margin-bottom:var(--s4)}
+.example-fields{display:grid;grid-template-columns:2fr 3fr;gap:var(--s4);margin:var(--s3) 0}
+.example-fields>*{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.example-fields label{font-weight:600}.example-fields textarea{display:block;margin-top:6px;font-weight:400;line-height:1.5}
+.example-row,.example-tabs,.example-search{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.example-row{font-size:13px;justify-content:space-between}.example-row label{flex:1;min-width:min(100%,300px);color:var(--muted)}
+.example-tabs a{display:flex;align-items:center;gap:6px;color:var(--muted);font-weight:500;border-bottom:2px solid transparent;padding:8px}
+.example-tabs .active{border-color:var(--accent);color:var(--text)}.example-tabs b{font-weight:500;font-size:12px;background:var(--line);border-radius:12px;padding:1px 7px}
+.example-search{flex-wrap:nowrap}.example-search input{min-width:0;flex:1;width:235px}
+@media(max-width:800px){.bar.example-heading .grow{flex:0 0 100%}.example-heading a{flex:1;justify-content:center}.example-fields{grid-template-columns:1fr}.example-tabs{display:grid;grid-template-columns:1fr 1fr;width:100%}.example-tabs a{justify-content:space-between}.example-row label,.example-search{width:100%;flex-basis:100%}.example-row .btn{flex:1;justify-content:center}}
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
 @media (max-width:640px){.wrap{padding:0 var(--s4)}header .wrap{gap:var(--s3)}nav a{padding:6px var(--s2)}nav a span{display:none}.brand{max-width:none;flex:1;min-width:0}.sticky .row .grow{display:none}.sticky .row .btn{flex:1;justify-content:center}table.cards thead{display:none}table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}table.cards tr{border-bottom:1px solid var(--line);padding:var(--s2) 0}table.cards td{border:0;padding:6px var(--s3);text-align:left}table.cards td.sel{width:auto}.m-only{display:inline;color:var(--muted)}table.cards td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);font-weight:600}.meter{grid-template-columns:110px 1fr 40px}.kpi b{font-size:22px}}`;
 
-export type Tab = "faqs" | "metrics" | "evals";
+export type Tab = "faqs" | "examples" | "metrics" | "evals";
 
 export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab; body: HtmlSafe; flash?: { text: string; bad?: boolean } }) {
   const base = `/panel/${encodeURIComponent(opts.slug)}`;
   const link = (tab: Tab, label: string, ic: string) =>
-    html`<a href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
+    html`<a aria-label="${label}" href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F6FEB'/%3E%3Cpath transform='translate(6 5) scale(1)' fill='%23FFFFFF' fill-rule='evenodd' d='M0 0H13a7.5 7.5 0 0 1 1.85 14.77L21 22h-7l-5.5-7H5v5H3l-3 2.75ZM2 7.5l6 5V10h5a2.5 2.5 0 0 0 0-5H8V2.5Z'/%3E%3C/svg%3E">
-<meta name="referrer" content="no-referrer"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
-<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div><nav>${link("faqs", "FAQs", "inbox")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
+<meta name="referrer" content="same-origin"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
+<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div><nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav></div></header>
 <main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
 }
 

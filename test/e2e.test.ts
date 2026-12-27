@@ -4,7 +4,7 @@ import "./env.js";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { closeDb, migrate, query } from "../src/core/db.js";
 import { createTenant, getTenant, updateSettings, rotatePanelToken, setSearchLanguage, type Tenant } from "../src/core/tenants.js";
@@ -12,6 +12,8 @@ import { addDocument, listDocuments, recall, search, searchWords, upsertDocument
 import { loadFile, crawl } from "../src/core/ingest.js";
 import { answer, DEFAULT_HANDOFF_MESSAGE } from "../src/core/agent.js";
 import { addTool, runTool, getTool } from "../src/core/tools.js";
+import { exampleTurns } from "../src/channels/chatwoot.js";
+import { queueExamples, exportExamples, reviewExample, listExamples, selectPairs } from "../src/core/examples.js";
 import { listFaqs } from "../src/core/learning.js";
 import { getMetrics } from "../src/core/metrics.js";
 import { monthUsage } from "../src/core/budget.js";
@@ -431,6 +433,62 @@ test("a machine with only the public key can add tenants and tools but not read 
   assert.equal(t.chatwoot_bot_token, "pub-token");
   assert.deepEqual((await getTool(t.id, "pub_tool")).headers, { "X-Key": "pub-key" });
   await query("DELETE FROM tenants WHERE id=$1", [t.id]);
+});
+
+test("examples only pair public customer messages with adjacent human answers", () => {
+  const q = { message_type: 0, sender: { type: "contact" }, content: "Is there a bus nearby?", created_at: 10 };
+  const a = { message_type: 1, sender: { type: "user" }, content: "Yes, the stop is across the street.", created_at: 11 };
+  const select = (...messages: unknown[]) => selectPairs(exampleTurns(25, messages));
+  assert.deepEqual(select(q, { ...a, private: true }, a), [{ question: q.content, answer: a.content, thread: "25" }]);
+  for (const variant of [{ sender: { type: "agent_bot" } }, { sender: null }, { attachments: [{}] },
+    { status: "failed" }, { template_params: {} }, { created_at: 86411 }, { content_attributes: { deleted: true } }])
+    assert.deepEqual(select(q, { ...a, ...variant }, a), []);
+  assert.deepEqual(select(q, { ...a, private: true }), []);
+});
+
+test("examples require review, isolate tenants, mask identifiers and keep evaluation separate", async () => {
+  const id = tenant.id, app = createApp(), path = `/panel/${slug}/examples`;
+  const token = await rotatePanelToken(slug);
+  const headers = { cookie: "rl_panel=" + token };
+  const get = () => app.request(path+"?new=1", { headers });
+  assert.equal((await app.request(path, { method:"POST", headers:{...headers, origin:"null"} })).status,403);
+  const post = (fields: Record<string,string>) => app.request(path, { method: "POST", headers, body: new URLSearchParams(fields).toString() });
+  assert.equal((await app.request(path)).status, 401);
+  const csrf = (await (await get()).text()).match(/name="csrf" value="([^"]+)"/)![1];
+  assert.equal((await post({ action: "collect" })).status, 403);
+  const input = { thread: "thread-a", question: "Write to me at person@example.org", answer: "Call 1234567890 or see https://example.org/private" };
+  assert.equal((await queueExamples(id, "import", [input], true)).queued, 0);
+  assert.equal((await listExamples(id, "pending")).items.length, 0);
+  assert.deepEqual(await queueExamples(id, "import", [input,input]), { candidates: 2, new: 1, duplicates: 1, queued: 1 });
+  const [item] = (await listExamples(id,"pending")).items;
+  assert.equal(item.question, "Write to me at [email]");
+  assert.equal(item.answer, "Call [number] or see [link]");
+  assert.deepEqual(await exportExamples(id, "training"), []);
+  await assert.rejects(exportExamples(id, "pending"));
+  await assert.rejects(reviewExample("00000000-0000-0000-0000-000000000000",item.id,"training",{},"cli"));
+  const form = { csrf, action: "evaluation", id: item.id, question: "Where can I write?", answer: "Use the <support> form." };
+  assert.equal((await post(form)).status, 422);
+  assert.equal((await post({ ...form, checked:"on" })).status, 302);
+  assert.equal((await post({ ...form, checked:"on" })).status, 422);
+  assert.deepEqual(await exportExamples(id,"evaluation"), [{question:form.question,answer:form.answer}]);
+  const html = await (await app.request(path+"?status=evaluation",{headers})).text();
+  assert.match(html,/&lt;support&gt;/);
+  assert.doesNotMatch(html,/person@example|1234567890|thread-a/);
+  await queueExamples(id,"import",[{ ...input, question:"Another question" }]);
+  const [next] = (await listExamples(id,"pending")).items;
+  await assert.rejects(reviewExample(id,next.id,"training",{},"cli"),/one set/);
+  await assert.rejects(reviewExample(id,next.id,"evaluation",{ question:form.question },"cli"),/already approved/);
+  assert.equal((await post({csrf,action:"rejected",id:next.id})).status,302);
+  assert.equal((await listExamples(id,"rejected")).items[0].answer,"");
+  assert.equal((await queueExamples(id,"import",[input])).queued,0);
+  assert.equal((await post({csrf,action:"add",question:"Do you deliver?",answer:"Yes, within the city."})).status,302);
+  assert.equal((await listExamples(id,"pending","deliver")).items.length,1);
+  if (process.env.PANEL_PREVIEW_FILE) {
+    await queueExamples(id,"manual",[{question:"Can I move my appointment to Friday?",answer:"Which time on Friday works for you? I can send a request to reception."}]);
+    writeFileSync(process.env.PANEL_PREVIEW_FILE, (await (await app.request(path,{headers})).text()).replaceAll(csrf,""));
+  }
+  assert.deepEqual(await exportExamples(id,"training"),[]);
+  await refresh();
 });
 
 test("editing a document rebuilds its search", async () => {

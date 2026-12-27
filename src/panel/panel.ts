@@ -7,6 +7,7 @@ import { getMetrics, CATEGORY_LABELS, pct } from "../core/metrics.js";
 import { addDocument } from "../core/knowledge.js";
 import { listCases, listRuns, runEvals } from "../core/evals.js";
 import { cookieHeader, html, htmlRes, raw, redirect, textRes, type HttpReq, type HttpRes } from "../channels/http.js";
+import { examplesPanel } from "./examples.js";
 import { page, icon, fmtDate } from "./layout.js";
 
 const COOKIE = "rl_panel";
@@ -27,7 +28,7 @@ const FLASH: Record<string, { text: string; bad?: boolean }> = {
 const isHttps = (req: HttpReq) => req.header("x-forwarded-proto") === "https" || new URL(req.url).protocol === "https:";
 
 export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
-  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|metrics|knowledge|evals))?$/);
+  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|metrics|knowledge|evals))?$/);
   if (!m) return textRes("Not Found", 404);
   const slug = decodeURIComponent(m[1]), section = m[2];
   const base = `/panel/${encodeURIComponent(slug)}`;
@@ -58,10 +59,12 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
   let form: URLSearchParams | undefined;
   if (req.method === "POST") {
     const origin = req.header("origin");
-    if (origin && new URL(origin).host !== req.header("host")) return textRes("Origin not allowed", 403);
+    if (origin && (!URL.canParse(origin) || new URL(origin).host !== req.header("host"))) return textRes("Origin not allowed", 403);
     form = new URLSearchParams(await req.text());
     if (form.get("csrf") !== csrf) return textRes("This form expired: reload the page.", 403);
   }
+
+  if (section === "examples" && (req.method === "GET" || form)) return examplesPanel(t, req, csrfField, form);
 
   // ---------- FAQs ----------
 

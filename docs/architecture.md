@@ -50,6 +50,7 @@ In a pilot (`only_contacts`) the intake drops the events of every other contact 
 - `documents`: editable knowledge, with version, tags, source (`manual`, `file`, `web`, `faq`) and active flag.
 - `chunks`: chunks with their vector and their text index in the tenant's language; rebuilt on edit or when the language changes.
 - `messages`: a copy of the conversations (customer, bot, agent), with `handled` to know what is still unanswered.
+- `examples`: opt-in human review queue, isolated from the knowledge base, prompts and configuration exports. [Collection, review and privacy](examples.md).
 - `learned_faqs`: what was learned, with status `pending`, `approved` or `rejected`.
 - `agent_tools`: each tenant's tools (URL, method, parameters, and headers encrypted in `headers_enc`).
 - `eval_cases` and `eval_runs`: test questions and the results of each run.

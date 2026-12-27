@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'site/**', '*.md']
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,18 +30,35 @@ jobs:
     env:
       DATABASE_URL: postgres://replyline:replyline@localhost:5432/replyline_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          PANEL_PREVIEW_FILE: ${{ runner.temp }}/examples.html
       - run: pnpm build
       - run: node dist/cli/index.js --help && node dist/cli/index.js secrets generate-key >/dev/null
       - run: pnpm smoke
+      - name: Capture the review queue with fictional data
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}
+        run: |
+          google-chrome --headless --window-size=1920,1080 --screenshot=desktop.png "file://$PWD/examples.html"
+          google-chrome --headless --force-dark-mode --window-size=390,844 --screenshot=mobile.png "file://$PWD/examples.html"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: examples-panel
+          path: |
+            ${{ runner.temp }}/desktop.png
+            ${{ runner.temp }}/mobile.png
+          if-no-files-found: error
+          retention-days: 14
 
   onboarding:
     runs-on: ubuntu-latest
@@ -46,9 +67,9 @@ jobs:
     env:
       DATABASE_URL: postgres://replyline:replyline@localhost:5432/replyline_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: pnpm

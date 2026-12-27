@@ -12,6 +12,8 @@ import { config } from "../core/config.js";
 import { resolveTenant, createTenant, updateTenant, updateSettings, listTenants, getTenant, rotatePanelToken, setSearchLanguage, rotateApiKey, type Tenant } from "../core/tenants.js";
 import { addDocument, updateDocument, deleteDocument, listDocuments, getDocument, search, upsertDocument } from "../core/knowledge.js";
 import { listFaqs, approveFaq, rejectFaq, learnFromConversation } from "../core/learning.js";
+import { queueExamples, recentPairs, selectPairs, listExamples, reviewExample, exportExamples } from "../core/examples.js";
+import { exampleTurns } from "../channels/chatwoot.js";
 import { saveMessage } from "../core/conversations.js";
 import { answer, classifyOption } from "../core/agent.js";
 import { loadFile, parseMarkdown, fetchPage } from "../core/ingest.js";
@@ -372,6 +374,49 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     }
     const faqs = await withTenant(t, () => learnFromConversation(t.id, id));
     console.log(faqs.length ? `${plural(faqs.length, "FAQ")} proposed. Review them with: replyline faq pending` : "No reusable FAQ came out of it.");
+  },
+  "examples collect": async ({ args, tenant }) => {
+    const { v } = parse(args, "chatwoot* dry-run?"), t = await tenant();
+    const ids = (v.chatwoot ?? []).map(Number) as number[];
+    if (ids.length > 100 || ids.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error("Supply up to 100 positive conversation numbers.");
+    const pairs = ids.length ? [] : await recentPairs(t.id);
+    if (ids.length) {
+      const client = new ChatwootClient(t);
+      for (const id of new Set(ids)) pairs.push(...selectPairs(exampleTurns(id, await client.listMessages(id))));
+    }
+    const r = await queueExamples(t.id, ids.length ? "chatwoot" : "conversation", pairs, v["dry-run"]);
+    print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));
+  },
+  "examples import": async ({ args, tenant }) => {
+    const { v, p } = parse(args, "dry-run?");
+    const text = readFileSync(need(p, 0, "file"), "utf8");
+    let data: unknown;
+    try { data = JSON.parse(text); } catch { throw new Error("Invalid examples JSON. Supply an array of question and answer pairs."); }
+    const r = await queueExamples((await tenant()).id, "import", data, v["dry-run"]);
+    print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));
+  },
+  "examples list": async ({ args, tenant }) => {
+    const { v } = parse(args, "status search page"), page = Number(v.page ?? 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new Error("Use a positive page number up to 1000000.");
+    const r = await listExamples((await tenant()).id, v.status ?? "pending", v.search, (page - 1) * 20);
+    print(v.json, r, () => {
+      for (const x of r.items) console.log(`${x.id}  ${x.status}  ${x.source}\n${x.question}\n${x.answer}\n`);
+      if (r.more) console.log(`Next page: --page ${page + 1}`);
+    });
+  },
+  "examples review": async ({ args, tenant }) => {
+    const { v, p } = parse(args, "question answer checked?");
+    const id = need(p, 0, "id"), action = need(p, 1, "training|evaluation|rejected");
+    if (action !== "rejected" && !v.checked) throw new Error("Check accuracy, permission and privacy, then pass --checked.");
+    await reviewExample((await tenant()).id, id, action, { question: v.question, answer: v.answer }, "cli");
+    print(v.json, { id, status: action }, () => console.log(`Example marked as ${action}.`));
+  },
+  "examples export": async ({ args, tenant }) => {
+    const { v, p } = parse(args, "o:out");
+    const rows = await exportExamples((await tenant()).id, need(p, 0, "training|evaluation"));
+    const contents = JSON.stringify(rows, null, 2) + "\n";
+    if (v.out) writeFileSync(v.out, contents, { mode: 0o600, flag: "wx" });
+    else process.stdout.write(contents);
   },
   // ---------------- evals ----------------
   "eval add": async ({ args, tenant }) => {
