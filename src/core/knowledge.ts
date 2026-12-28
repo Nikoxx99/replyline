@@ -58,7 +58,7 @@ export function chunkText(text: string, maxChars = 900, overlap = 150): string[]
 }
 
 /** Reuse unchanged vectors and finish all remote calls before checking out a transaction client. */
-async function prepareChunks(tenantId: string, title: string, content: string, documentId?: string) {
+export async function prepareChunks(tenantId: string, title: string, content: string, documentId?: string) {
   // The title goes into every chunk so search has context.
   const texts = chunkText(content).map((p) => `${title}\n${p}`);
   const vecByContent = new Map<string, string>();
@@ -95,7 +95,7 @@ async function prepareChunks(tenantId: string, title: string, content: string, d
   return { count: texts.length, toDelete, toInsert, vectors: toInsert.map((x) => vecByContent.get(x.content)!) };
 }
 
-async function writeChunks(client: PoolClient, tenantId: string, documentId: string, plan: Awaited<ReturnType<typeof prepareChunks>>) {
+export async function writeChunks(client: PoolClient, tenantId: string, documentId: string, plan: Awaited<ReturnType<typeof prepareChunks>>) {
   const { toDelete, toInsert, vectors } = plan;
   if (toDelete.length) await client.query("DELETE FROM chunks WHERE tenant_id=$1 AND document_id=$2 AND id = ANY($3::uuid[])", [tenantId, documentId, toDelete]);
   if (!toInsert.length) return;

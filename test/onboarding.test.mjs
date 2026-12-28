@@ -82,6 +82,23 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   assert.equal(answer.result, "answered");
   assert.match(answer.replies[0].text, /Hi Ana!.*Track my order/s);
 
+  // Use the same generated scenarios against the real engine, with the
+  // bundled HTTP adapter and a different workspace than the quickstart.
+  const bikes = resolve(import.meta.dirname, "../examples/studio/bikes.md");
+  const draft = await data("studio", bikes, "--tests", "bike-tests.json");
+  writeFileSync(join(cwd, "bike-bot.json"), JSON.stringify(draft));
+  const slug = draft.tenant.slug;
+  assert.equal((await data("config", "apply", "bike-bot.json")).applied, true);
+  const key = await data("tenant", "api-key", slug);
+  const report = await run(process.execPath, [cli, "check", "bike-tests.json", "--json",
+    "--url", endpoint.replace("/" + first.tenant + "/", "/" + slug + "/")],
+    { cwd, env: { ...env, REPLYLINE_CHECK_TOKEN: key.api_key, REPLYLINE_ACTIVITY_FILE: "usage.log" } });
+  const results = JSON.parse(report.stdout);
+  assert.ok(results.total > 1);
+  assert.equal(results.passed, results.total);
+  assert.equal((await data("-t", slug, "adoption", "report")).tenant.conversations, results.total);
+  assert.match(readFileSync(join(cwd, "usage.log"), "utf8"), / check\n$/);
+
   mkdirSync(join(cwd, "knowledge"));
   writeFileSync(join(cwd, "knowledge/empty.md"), "");
   writeFileSync(join(cwd, "knowledge/valid.md"), "# A valid file\nSome useful text.");

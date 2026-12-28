@@ -1,0 +1,28 @@
+name: Check the support bot
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-bot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conversations:
+    name: Replay conversations
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    environment: test-bot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Nikoxx99/replyline@v0.17.0
+        with:
+          file: tests/booking.yaml
+          url: ${{ vars.TEST_BOT_URL }}
+          token: ${{ secrets.TEST_BOT_TOKEN }}

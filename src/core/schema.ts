@@ -65,11 +65,11 @@ function check(schema: JsonSchema, val: unknown, path: string, issues: Issue[]):
     }
     const keyRe = schema.propertyNames?.pattern ? new RegExp(schema.propertyNames.pattern) : null;
     for (const [k, v] of Object.entries(val)) {
-      if (k in props) continue;
+      if (Object.hasOwn(props, k)) continue;
       const kp = path ? `${path}.${k}` : k;
       if (schema.additionalProperties === false) { issues.push({ path: kp, message: `Unknown property "${k}"` }); continue; }
       if (keyRe && !keyRe.test(k)) issues.push({ path: kp, message: `Invalid key "${k}"` });
-      out[k] = isObj(schema.additionalProperties) ? check(schema.additionalProperties, v, kp, issues) : v;
+      if (k !== "__proto__") out[k] = isObj(schema.additionalProperties) ? check(schema.additionalProperties, v, kp, issues) : v;
     }
     return out;
   }

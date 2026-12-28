@@ -2,6 +2,9 @@
 import { html, raw, type HtmlSafe } from "../channels/http.js";
 
 const ICONS: Record<string, string> = {
+  learn: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  chat: '<path d="M21 13a5 5 0 0 1-5 5H9l-6 4V8a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5zM8 9h8M8 13h4"/>',
   team: '<circle cx="9" cy="7" r="3"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a3 3 0 0 1 0 6m2 3q4 1 4 6"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -77,16 +80,37 @@ details summary{cursor:pointer;color:var(--accent);list-style:none;white-space:n
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
 @media (max-width:640px){.wrap{padding:0 var(--s4)}header .wrap{gap:var(--s3)}nav a{padding:6px var(--s2)}nav a span{display:none}.brand{max-width:none;flex:1;min-width:0}.sticky .row .grow{display:none}.sticky .row .btn{flex:1;justify-content:center}table.cards thead{display:none}table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}table.cards tr{border-bottom:1px solid var(--line);padding:var(--s2) 0}table.cards td{border:0;padding:6px var(--s3);text-align:left}table.cards td.sel{width:auto}.m-only{display:inline;color:var(--muted)}table.cards td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);font-weight:600}.meter{grid-template-columns:110px 1fr 40px}.kpi b{font-size:22px}}`;
 
-export type Tab = "faqs" | "examples" | "feedback" | "metrics" | "evals";
+export const tabs = [
+  ["inbox", "Inbox", "chat"], ["feedback", "Feedback", "up"], ["learn", "Learn", "learn"],
+  ["faqs", "FAQs", "inbox"], ["examples", "Examples", "examples"], ["evals", "Evals", "flask"],
+  ["outcomes", "Outcomes", "target"], ["metrics", "Metrics", "chart"],
+] as const;
+export type Tab = typeof tabs[number][0];
 
-export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab | "review"; body: HtmlSafe; flash?: { text: string; bad?: boolean } }) {
+const navigationCss = `
+@media(max-width:1100px){
+ header .wrap:has(nav){display:block;height:auto;padding-block:8px}
+ header .brand{max-width:none}
+ nav{margin-top:5px;gap:2px;justify-content:space-between}
+ nav a{justify-content:center;flex:1;padding:8px 4px}
+ nav a span{display:inline}
+}
+@media(max-width:780px){
+ nav{display:grid;grid-template-columns:repeat(4,1fr)}
+ nav a{font-size:13px;min-height:36px}
+}
+@media(max-width:460px){nav a .i{display:none}}
+@media(max-width:370px){nav a{font-size:12px;padding-inline:1px}}
+`;
+
+export function page(opts: { title: string; tenantName: string; slug: string; tab: Tab | "review"; body: HtmlSafe; css?: string; flash?: { text: string; bad?: boolean } }) {
   const base = `/panel/${encodeURIComponent(opts.slug)}`;
   const link = (tab: Tab, label: string, ic: string) =>
     html`<a aria-label="${label}" href="${base}/${tab}" ${opts.tab === tab ? raw('aria-current="page"') : ""}>${icon(ic)}<span>${label}</span></a>`;
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F6FEB'/%3E%3Cpath transform='translate(6 5) scale(1)' fill='%23FFFFFF' fill-rule='evenodd' d='M0 0H13a7.5 7.5 0 0 1 1.85 14.77L21 22h-7l-5.5-7H5v5H3l-3 2.75ZM2 7.5l6 5V10h5a2.5 2.5 0 0 0 0-5H8V2.5Z'/%3E%3C/svg%3E">
-<meta name="referrer" content="same-origin"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS)}</style></head>
-<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>${opts.tab !== "review" && html`<nav>${link("faqs", "FAQs", "inbox")}${link("examples", "Examples", "examples")}${link("feedback", "Feedback", "up")}${link("metrics", "Metrics", "chart")}${link("evals", "Evals", "flask")}</nav>`}</div></header>
+<meta name="referrer" content="same-origin"><title>${opts.title} · ${opts.tenantName}</title><style>${raw(CSS + navigationCss + (opts.css ?? ""))}</style></head>
+<body><header><div class="wrap"><div class="brand">${opts.tenantName}</div>${opts.tab !== "review" && html`<nav>${tabs.map(([tab,label,ic]) => link(tab,label,ic))}</nav>`}</div></header>
 <main><div class="wrap">${opts.flash ? html`<div class="flash ${opts.flash.bad ? "bad" : ""}" role="status">${icon(opts.flash.bad ? "alert" : "check")}${opts.flash.text}</div>` : ""}${opts.body}</div></main></body></html>`;
 }
 

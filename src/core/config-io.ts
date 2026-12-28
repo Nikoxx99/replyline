@@ -10,6 +10,7 @@ import { addCase, deleteCase, listCases, type EvalCase } from "./evals.js";
 import { deleteDocument, listDocuments, updateDocument, upsertDocument } from "./knowledge.js";
 import { createTenant, getTenant, setSearchLanguage, updateSettings, updateTenant, TenantNotFoundError, type Tenant } from "./tenants.js";
 import { withTenant } from "./budget.js";
+import { GOAL_CODE, GOAL_NAME, listGoals, saveGoal } from "./outcomes.js";
 
 export const CONFIG_VERSION = 1;
 
@@ -52,6 +53,9 @@ export const ConfigFile = z.object({
   tools: z.array(ToolEntry).default([]),
   flows: z.array(z.object({ active: z.boolean().default(true), definition: z.unknown() }).strict()).default([]),
   evals: z.array(EvalEntry).default([]),
+  goals: z.array(z.object({
+    goal: z.string().regex(GOAL_CODE), name: z.string().trim().regex(GOAL_NAME), active: z.boolean().default(true),
+  }).strict()).optional().describe("Outcome goals. Leave out to keep existing goals. Pruning retires goals and preserves results."),
   knowledge: z.array(DocEntry).optional().describe("left out: the knowledge base is not touched"),
 }).strict();
 
@@ -64,9 +68,10 @@ const envName = (tool: string, header: string) => `REPLYLINE_${tool}_${header}`.
 const PLACEHOLDER = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
 export async function exportConfig(tenant: Tenant, opts: { knowledge?: boolean } = {}): Promise<ConfigFile> {
-  const [tools, flows, evals, docs] = await Promise.all([
+  const [tools, flows, evals, docs, goals] = await Promise.all([
     listTools(tenant.id), listFlows(tenant.id), listCases(tenant.id),
     opts.knowledge ? listDocuments(tenant.id) : Promise.resolve(undefined),
+    listGoals(tenant.id),
   ]);
   return {
     $schema: "https://raw.githubusercontent.com/Nikoxx99/replyline/main/replyline.schema.json",
@@ -82,6 +87,7 @@ export async function exportConfig(tenant: Tenant, opts: { knowledge?: boolean }
       parameters: t.parameters.map((p) => ({ ...p, required: p.required !== false })) as ConfigFile["tools"][number]["parameters"],
     })),
     flows: flows.map((f) => ({ active: f.active, definition: f.definition })),
+    goals,
     evals: evals.map((c) => ({
       question: c.question, expect: c.expect, must_include: c.must_include, must_not_include: c.must_not_include,
       ...(c.expected_source ? { source: c.expected_source } : {}),
@@ -98,7 +104,7 @@ export async function exportConfig(tenant: Tenant, opts: { knowledge?: boolean }
 // ---------------- plan ----------------
 
 export type Change = {
-  kind: "tenant" | "setting" | "tool" | "flow" | "eval" | "document";
+  kind: "tenant" | "setting" | "tool" | "flow" | "eval" | "document" | "goal";
   name: string;
   action: "create" | "update" | "delete" | "unchanged";
   detail?: string;
@@ -240,6 +246,22 @@ export async function planConfig(input: unknown, opts: { slug?: string; prune?: 
     if (!questions.has(q)) changes.push({ kind: "eval", name: q, action: opts.prune ? "delete" : "unchanged", detail: opts.prune ? undefined : "kept (not in file)" });
   }
 
+  if (file.goals) {
+    const existing = new Map((tenant ? await listGoals(tenant.id) : []).map((g) => [g.goal, g]));
+    const seen = new Set<string>();
+    for (const g of file.goals) {
+      if (seen.has(g.goal)) errors.push(`goals: duplicate goal code "${g.goal}".`);
+      seen.add(g.goal);
+      const have = existing.get(g.goal);
+      changes.push({ kind: "goal", name: g.goal, action: !have ? "create" : same(have, g) ? "unchanged" : "update" });
+    }
+    for (const g of existing.values()) {
+      if (seen.has(g.goal)) continue;
+      const retire = opts.prune && g.active;
+      changes.push({ kind: "goal", name: g.goal, action: retire ? "update" : "unchanged", detail: retire ? "retire" : "kept (not in file)" });
+    }
+  }
+
   // Knowledge only when the file carries it.
   if (file.knowledge) {
     const docs = tenant ? await listDocuments(tenant.id) : [];
@@ -305,6 +327,11 @@ export async function applyConfig(input: unknown, opts: { slug?: string; prune?:
   }
 
   await withTenant(tenant, async () => {
+    for (const g of file.goals ?? []) {
+      if (todo("goal", g.goal) !== "unchanged") await saveGoal(tenant.id, g);
+    }
+    const retired = plan.changes.filter((c) => c.kind === "goal" && c.detail === "retire").map((c) => c.name);
+    if (retired.length) await query("UPDATE outcome_goals SET active=false WHERE tenant_id=$1 AND goal=ANY($2::text[])", [tenant.id, retired]);
     for (const tool of file.tools) {
       const action = todo("tool", tool.name);
       if (action === "unchanged") continue;

@@ -1,0 +1,54 @@
+name: Replyline Check
+description: Run multi-turn conversation tests against an HTTP bot
+inputs:
+  url:
+    description: Full HTTP or HTTPS endpoint for the bot
+    required: true
+  file:
+    description: JSON or YAML file relative to the caller's repository
+    default: replyline.check.yaml
+  token:
+    description: Optional bearer token for the bot
+    required: false
+  timeout:
+    description: Timeout in milliseconds per turn
+    default: "30000"
+runs:
+  using: composite
+  steps:
+    - name: Locate the action's package manager pin
+      id: package
+      shell: bash
+      run: |
+        echo "manifest=$(realpath --relative-to="$GITHUB_WORKSPACE" "$GITHUB_ACTION_PATH/package.json")" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: "26"
+        package-manager-cache: false
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      with:
+        package_json_file: ${{ steps.package.outputs.manifest }}
+    - name: Install the action's locked dependencies
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        pnpm install --frozen-lockfile --ignore-scripts
+    - name: Check conversations
+      shell: bash
+      env:
+        CHECK_FILE: ${{ inputs.file }}
+        CHECK_URL: ${{ inputs.url }}
+        CHECK_TIMEOUT: ${{ inputs.timeout }}
+        REPLYLINE_CHECK_TOKEN: ${{ inputs.token }}
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        marker=$(node -p 'crypto.randomUUID()')
+        echo "::stop-commands::$marker"
+        trap 'echo "::$marker::"' EXIT
+        root=$(realpath "$GITHUB_WORKSPACE")
+        file=$(realpath -e -- "$root/$CHECK_FILE")
+        if [[ "$file" != "$root/"* || ! -f "$file" ]]; then
+          echo "Choose a check file inside the repository." >&2
+          exit 2
+        fi
+        node --import tsx src/cli/index.ts check --url="$CHECK_URL" --timeout="$CHECK_TIMEOUT" -- "$file"

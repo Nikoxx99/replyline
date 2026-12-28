@@ -1,0 +1,9 @@
+scenarios:
+  - name: Order tracking
+    turns:
+      - user: Track my order
+        expect:
+          contains: order number
+      - user: "4521"
+        expect:
+          contains: TRK-4521

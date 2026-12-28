@@ -43,9 +43,26 @@ jobs:
           PANEL_PREVIEW_FILE: ${{ runner.temp }}/examples.html
           FEEDBACK_PREVIEW_FILE: ${{ runner.temp }}/feedback.html
           REVIEW_PREVIEW_FILE: ${{ runner.temp }}/review.html
+          WORKSPACE_PREVIEW_DIR: ${{ runner.temp }}
       - run: pnpm build
       - run: node dist/cli/index.js --help && node dist/cli/index.js secrets generate-key >/dev/null
       - run: pnpm smoke
+      - name: Capture Studio with the sample shop
+        if: github.event_name == 'pull_request'
+        run: |
+          node --import tsx --input-type=module <<'JS'
+          import { startStudio } from "./src/studio/server.ts";
+          import { loadStudio } from "./src/studio/draft.ts";
+          import { execFile } from "node:child_process";
+          import { promisify } from "node:util";
+          const { url, server } = await startStudio(await loadStudio("examples/studio/bikes.md"));
+          try {
+            for (const [name, size] of [["desktop","1920,1080"],["mobile","390,844"]]) {
+              await promisify(execFile)("google-chrome", ["--headless", "--virtual-time-budget=2000",
+                "--window-size="+size, "--screenshot="+process.env.RUNNER_TEMP+"/studio-"+name+".png", url]);
+            }
+          } finally { server.close(); }
+          JS
       - name: Capture the review queue with fictional data
         if: github.event_name == 'pull_request'
         working-directory: ${{ runner.temp }}
@@ -56,6 +73,13 @@ jobs:
           google-chrome --headless --force-dark-mode --window-size=390,1100 --screenshot=feedback-mobile.png "file://$PWD/feedback.html"
           google-chrome --headless --window-size=1920,1080 --screenshot=review-desktop.png "file://$PWD/review.html"
           google-chrome --headless --force-dark-mode --window-size=390,1350 --screenshot=review-mobile.png "file://$PWD/review.html"
+          cp -r "$GITHUB_WORKSPACE/site" "$PWD/landing"
+          cp -r "$GITHUB_WORKSPACE/assets/brand" "$PWD/landing/brand"
+          for page in inbox outcomes learn landing/index; do
+            name=${page%/index}
+            google-chrome --headless --window-size=1920,1080 --screenshot="$name-desktop.png" "file://$PWD/$page.html"
+            google-chrome --headless --force-dark-mode --window-size=390,1450 --screenshot="$name-mobile.png" "file://$PWD/$page.html"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'pull_request'
         with:
@@ -67,6 +91,11 @@ jobs:
             ${{ runner.temp }}/feedback-mobile.png
             ${{ runner.temp }}/review-desktop.png
             ${{ runner.temp }}/review-mobile.png
+            ${{ runner.temp }}/inbox-*.png
+            ${{ runner.temp }}/outcomes-*.png
+            ${{ runner.temp }}/learn-*.png
+            ${{ runner.temp }}/landing-*.png
+            ${{ runner.temp }}/studio-*.png
           if-no-files-found: error
           retention-days: 14
 

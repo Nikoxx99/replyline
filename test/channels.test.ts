@@ -415,6 +415,12 @@ test("HTTP API channel: any app gets the flow, the agent and the handoff in the 
   assert.equal(a.replies[0].options.length, 4);
   const again = await (await send({ conversation_id: "u1", message: { id: "m1", text: "hi" } }, key)).json() as any;
   assert.equal(again.result, "duplicate");
+  assert.deepEqual(again.tools, []);
+  const order = (id: string, text: string) => send({ conversation_id: "tracking", message: { id, text } }, key).then(r => r.json()) as Promise<any>;
+  await order("start", "hi");
+  await order("lookup", "1");
+  assert.deepEqual((await order("number", "4521")).tools, ["lookup_order"]);
+  assert.deepEqual((await order("number", "4521")).tools, ["lookup_order"]);
 
   const b = await (await send({ conversation_id: "u1", message: { id: "m2", text: "Talk to a person" } }, key)).json() as any;
   assert.equal(b.status, "human");

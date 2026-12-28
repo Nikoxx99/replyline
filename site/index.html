@@ -3,66 +3,156 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Replyline — AI customer support agents and menu chatbots for WhatsApp, Chatwoot and more</title>
-  <meta name="description" content="Build a WhatsApp chatbot through Chatwoot or add an AI customer support agent and a menu bot to any app over HTTP. Self-host Replyline with Node.js and Postgres.">
+  <title>Replyline — Test chatbots over HTTP or build one from docs</title>
+  <meta name="description" content="Open-source chatbot testing with multi-turn YAML scenarios and GitHub Actions. Build a self-hosted AI agent from your website or docs and try it locally.">
   <link rel="canonical" href="https://nikoxx99.github.io/replyline/">
   <link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="brand/icon-256.png">
+  <link rel="preload" href="manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
   <meta name="theme-color" content="#10192d">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Replyline">
-  <meta property="og:title" content="Replyline — AI agents and chat menus for any messaging channel">
-  <meta property="og:description" content="Run a menu bot, answer questions from your own documents and hand conversations to people. Connect Chatwoot or use the HTTP API.">
+  <meta property="og:title" content="Replyline — Test the chatbot you already run">
+  <meta property="og:description" content="Catch regressions in multi-turn conversations over HTTP. Start a new AI agent from your website or docs with a local simulator.">
   <meta property="og:url" content="https://nikoxx99.github.io/replyline/">
   <meta property="og:image" content="https://nikoxx99.github.io/replyline/brand/social-preview.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta property="og:image:alt" content="Replyline — AI agents and chat menus for any messaging channel">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Replyline — Open-source AI agents and menu chatbots">
-  <meta name="twitter:description" content="Use Chatwoot for WhatsApp, Instagram and Telegram, or connect any app over HTTP. Self-host with Node.js and Postgres.">
+  <meta name="twitter:title" content="Replyline — Test the chatbot you already run">
+  <meta name="twitter:description" content="Run multi-turn YAML tests against your bot’s HTTP endpoint or build a new agent from your docs. Open source under Apache 2.0.">
   <meta name="twitter:image" content="https://nikoxx99.github.io/replyline/brand/social-preview.png">
   <meta name="twitter:image:alt" content="Replyline — AI agents and chat menus for any messaging channel">
-  <link rel="preload" href="manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
+    "@type": ["SoftwareApplication", "SoftwareSourceCode"],
     "name": "Replyline",
     "url": "https://nikoxx99.github.io/replyline/",
-    "description": "Self-hosted AI customer support agents and menu chatbots with Chatwoot integration, human handoff and an HTTP API.",
+    "description": "Open-source chatbot testing over HTTP and self-hosted AI agents for Chatwoot and custom apps.",
     "image": "https://nikoxx99.github.io/replyline/brand/social-preview.png",
-    "applicationCategory": "BusinessApplication",
+    "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareRequirements": "Node.js 26 or later, PostgreSQL with pgvector",
+    "softwareRequirements": "Node.js 26 or later. The self-hosted server also requires PostgreSQL with pgvector.",
+    "featureList": [
+      "Multi-turn YAML tests for HTTP chatbots in GitHub Actions",
+      "Local AI agent simulator and configuration generator",
+      "Human review of corrected replies and regression tests",
+      "Conversation outcomes and successful closes per hour of staff time",
+      "Menu chatbots, API tools and human handoff"
+    ],
+    "codeRepository": "https://github.com/Nikoxx99/replyline",
+    "programmingLanguage": "TypeScript",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "downloadUrl": "https://github.com/Nikoxx99/replyline/releases",
+    "downloadUrl": "https://www.npmjs.com/package/replyline",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
   }
   </script>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="wrap">
     <a href="./"><img src="brand/logo-light.svg" width="168" height="35" alt="Replyline"></a>
     <nav aria-label="Main">
-      <a href="#channels">Channels</a>
-      <a href="#agent">AI agent</a>
-      <a href="#install">Install</a>
-      <a href="https://github.com/Nikoxx99/replyline#readme">Docs ↗</a>
+      <a href="#check">Check</a>
+      <a href="#studio">Studio</a>
+      <a href="#learn">Learn</a>
+      <a href="#outcomes">Outcomes</a>
+      <a href="#install">Self-host</a>
+      <a href="https://github.com/Nikoxx99/replyline#readme">Docs</a>
     </nav>
   </header>
-  <main>
+  <main id="main">
     <section class="wrap hero">
       <div>
-        <h1>AI agents and chat menus for <em>any channel.</em></h1>
-        <p>Replyline answers customer questions, looks up orders and brings in your team when a customer needs a person. Connect WhatsApp through Chatwoot or use your own app.</p>
+        <h1>Test the chatbot <em>you already run.</em></h1>
+        <p>Run multi-turn YAML tests against any AI agent over HTTP. Catch missing details, wrong tool calls and missed handoffs locally or in GitHub Actions.</p>
         <div class="actions">
-          <a class="button" href="#install">Get started <span aria-hidden="true">↓</span></a>
-          <a href="https://github.com/Nikoxx99/replyline">View on GitHub ↗</a>
+          <a class="button" href="#check">Test your bot</a>
+          <a href="#studio">Build an agent</a>
         </div>
       </div>
-      <div class="demo">
+      <div class="demo test">
+        <fieldset>
+          <legend><img src="brand/icon.svg" width="32" height="32" alt="">Order tracking</legend>
+          <label><input type="radio" name="version" value="before" checked>Before fix</label>
+          <label><input type="radio" name="version" value="after">After fix</label>
+        </fieldset>
+        <div class="chat">
+          <p class="customer">Track my order</p>
+          <p>What is your order number?</p>
+          <p class="customer">4521</p>
+          <div aria-live="polite" aria-atomic="true">
+            <div class="before">
+              <p>Order 4521 is in transit.</p>
+              <strong class="result">Failed · Missing text: “TRK-4521”</strong>
+            </div>
+            <div class="after">
+              <p>Order 4521: in transit. <span>Tracking: TRK-4521.</span></p>
+              <strong class="result">Passed · Found “TRK-4521”</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="dark" id="check">
+      <div class="wrap chapter">
+        <div>
+          <h2>Run your first chatbot test.</h2>
+          <p>Download the order tracking test. Adapt the messages and expected replies to your bot, then replace the URL with your test endpoint.</p>
+          <div class="actions">
+            <a href="replyline.check.yaml" download>Download YAML</a>
+            <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/check.md">Check guide</a>
+          </div>
+        </div>
+        <div>
+          <pre><code>pnpm dlx replyline check --url https://bot.example.com/chat</code></pre>
+          <p>Run this in the download folder with Node.js 26+ and pnpm. Add the <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/check.md#github-actions">Replyline GitHub Action</a> to run the same tests in CI.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap chapter" id="studio">
+      <div>
+        <h2>Build an agent from your website or docs.</h2>
+        <p>Replyline Studio drafts a support menu, answers and tests. Try customer questions in the local simulator, edit the answers and export your agent’s configuration.</p>
+        <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/studio.md">Studio guide</a>
+      </div>
+      <div>
+        <pre><code>pnpm dlx replyline studio https://example.com</code></pre>
+        <p>Replace the URL with your help page or the path to a PDF or Markdown file. The simulator runs without a database or API keys.</p>
+      </div>
+    </section>
+
+    <section class="wrap chapter" id="learn">
+      <h2>Turn a correction into a regression test.</h2>
+      <div>
+        <p>When your team corrects a return policy, use Replyline Learn to review the answer and test for a phrase like “30 days.” Approve the result to add the answer to your knowledge base and save the test for future replies.</p>
+        <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/learn.md">Review corrections</a>
+      </div>
+    </section>
+    <section class="wrap chapter" id="outcomes">
+      <h2>Track what happens after the chat.</h2>
+      <div>
+        <p>Record paid orders, attended appointments and the minutes your team spent on each conversation. For each goal, Replyline Outcomes shows your close rate, successful closes per hour of staff time and reasons for lost opportunities.</p>
+        <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/outcomes.md">Track outcomes</a>
+      </div>
+    </section>
+
+    <section class="wrap chapter" id="channels">
+      <div>
+        <h2>Bring the same agent to every inbox.</h2>
+        <p>Connect WhatsApp, Instagram, Messenger and Telegram through Chatwoot. For your own app, send messages to the HTTP API and get replies, menu options and handoff details as JSON.</p>
+        <p id="agent">A menu chatbot can route sales requests without a model. An AI agent can answer from your docs, check orders through your API and hand the conversation to a person with a private note in Chatwoot.</p>
+        <div class="actions">
+          <a href="https://github.com/Nikoxx99/replyline#with-chatwoot">Connect Chatwoot</a>
+          <a href="https://github.com/Nikoxx99/replyline#the-http-api-channel">HTTP API</a>
+        </div>
+      </div>
+      <div class="demo menu">
         <fieldset>
           <legend><img src="brand/icon.svg" width="32" height="32" alt=""> Hi Alex! How can we help you today?</legend>
           <label><input type="radio" name="flow" value="order"><span>1</span>Track my order</label>
@@ -70,11 +160,11 @@
           <label><input type="radio" name="flow" value="quote" checked><span>3</span>Buy or get a quote</label>
           <label><input type="radio" name="flow" value="person"><span>4</span>Talk to a person</label>
         </fieldset>
-        <div class="transcript" aria-live="polite">
+        <div class="chat transcript" aria-live="polite">
           <div id="order">
             <p>What is your order number?</p>
             <p>It’s 4521</p>
-            <p>Order 4521 is in transit. Tracking code TRK-4521.</p>
+            <p>Order 4521: in transit. <span>Tracking: TRK-4521.</span></p>
           </div>
           <div id="question">
             <p>Ask me about products, shipping or returns.</p>
@@ -82,7 +172,7 @@
             <p>Yes, bring it back with the receipt within 30 days.</p>
           </div>
           <div id="quote">
-            <p>What would you like to buy, and how many?</p>
+            <p>Great! What would you like to buy, and how many?</p>
             <p>12 blue mugs</p>
             <p>Thanks! A sales advisor will send you a quote here shortly.</p>
           </div>
@@ -95,61 +185,15 @@
       </div>
     </section>
 
-    <section class="footprint">
-      <div class="wrap">
-        <div>
-          <h2>One Node process and Postgres</h2>
-          <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/performance.md">See the benchmarks ↗</a>
-        </div>
-        <dl>
-          <div><dt>Docker image</dt><dd>54 MB</dd></div>
-          <div><dt>Cold start</dt><dd>~90 ms</dd></div>
-          <div><dt>Idle memory</dt><dd>60–75 MB</dd></div>
-        </dl>
-      </div>
-    </section>
-
-    <section class="wrap chapter" id="channels">
-      <h2>Use the same menu in every inbox.</h2>
-      <div>
-        <p>Connect a Chatwoot bot to WhatsApp, Instagram, Messenger, Telegram, email or web chat. Customers can tap a button or type a number. Your menu bot can collect a request and pass it to sales without calling a model.</p>
-        <p>For a custom app, send each message to the HTTP API. You get replies, button options and handoff details back as JSON.</p>
-        <div class="actions">
-          <a href="https://github.com/Nikoxx99/replyline#with-chatwoot">Connect Chatwoot ↗</a>
-          <a href="https://github.com/Nikoxx99/replyline#the-http-api-channel">HTTP API ↗</a>
-        </div>
-      </div>
-    </section>
-    <section class="wrap chapter" id="agent">
-      <h2>Answer from your documents and live data.</h2>
-      <div>
-        <p>Give your AI customer support agent your return policy, product pages and FAQs. It searches them in Postgres, checks live details through your API and replies in the customer’s language.</p>
-        <p>When a person takes over, the bot steps aside. Your team gets a private note with the reason for the handoff and what the customer already shared.</p>
-        <a href="https://github.com/Nikoxx99/replyline#menu-flows">Explore the support flow ↗</a>
-      </div>
-    </section>
-    <section class="wrap chapter">
-      <h2>Keep conversations going through a restart.</h2>
-      <div>
-        <p>Replyline saves the message before it acknowledges the Chatwoot webhook. A worker resumes unfinished replies after a restart. If retries fail, your team gets the conversation and a note explaining what happened.</p>
-        <a href="https://github.com/Nikoxx99/replyline#reliability">Read about retries ↗</a>
-      </div>
-    </section>
     <section id="install">
       <div class="wrap chapter">
+        <h2>Self-host Replyline with Node.js and Postgres.</h2>
         <div>
-          <h2>Try the menu in 60 seconds.</h2>
-          <p>With Node 26+ and pnpm, run the sample conversation locally. You can try a sales handoff without a database or API key.</p>
-          <a href="https://github.com/Nikoxx99/replyline#get-started-in-5-minutes">Set up the server ↗</a>
-        </div>
-        <div>
-          <h3>Run once</h3>
-          <pre><code>curl -fsSLo support.json https://raw.githubusercontent.com/Nikoxx99/replyline/main/examples/flows/support.json
-pnpm dlx replyline flow test support.json --say hi --say 3 --say "12 blue mugs"</code></pre>
-          <h3>Install the CLI</h3>
-          <pre><code>pnpm add -g replyline</code></pre>
-          <h3>Use Docker</h3>
-          <pre><code>docker run --rm ghcr.io/nikoxx99/replyline replyline --help</code></pre>
+          <p>Replyline is open source under Apache 2.0. Run one Node.js process alongside PostgreSQL with pgvector, or use Docker Compose. Unfinished conversations resume after a restart.</p>
+          <div class="actions">
+            <a class="button" href="https://github.com/Nikoxx99/replyline#get-started">Set up Replyline</a>
+            <a href="https://github.com/Nikoxx99/replyline/blob/main/docs/performance.md">Benchmarks</a>
+          </div>
         </div>
       </div>
     </section>
@@ -157,6 +201,7 @@ pnpm dlx replyline flow test support.json --say hi --say 3 --say "12 blue mugs"<
   <footer class="wrap">
     <img src="brand/logo-light.svg" width="134" height="28" alt="Replyline">
     <nav aria-label="Resources">
+      <a href="https://github.com/Nikoxx99/replyline">GitHub</a>
       <a href="https://github.com/Nikoxx99/replyline/blob/main/LICENSE">Apache 2.0</a>
       <a href="https://www.npmjs.com/package/replyline">npm</a>
       <a href="https://github.com/Nikoxx99/replyline/pkgs/container/replyline">Docker</a>

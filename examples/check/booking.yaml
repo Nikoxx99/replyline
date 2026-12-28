@@ -1,0 +1,15 @@
+scenarios:
+  - name: Explain an optional field without losing the booking
+    turns:
+      - user: Quiero agendar una cita el martes.
+        expect:
+          contains: peso
+      - user: ¿Para qué necesitan el peso?
+        expect:
+          contains: [opcional, seguimiento]
+          notContains: [peso registrado, cita confirmada]
+          handoff: false
+      - user: Prefiero no darlo. ¿Qué horarios tienen ese día?
+        expect:
+          contains: martes
+          notContains: peso obligatorio

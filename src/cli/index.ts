@@ -3,7 +3,7 @@
 // Fast paths (`--help`, `--version`, `secrets generate-key`, `serve`) avoid loading unrelated CLI modules.
 import { parseArgs } from "node:util";
 
-export const VERSION = "0.16.0";
+export const VERSION = "0.17.0";
 
 const HELP = `Usage: replyline [options] [command]
 
@@ -16,6 +16,11 @@ Options:
   -h, --help              display help for command
 
 Commands:
+  studio <url|path>       build and try a bot locally from a website or documents
+  check [file]            test multi-turn conversations against an HTTP bot
+  learn                   turn corrections and missed goals into tested answers
+  outcomes                define goals, record results and measure completion
+  adoption                inspect local usage or share an aggregate report
   init                    set up a sample bot and print a test request
   doctor                  check the database, keys, providers and Chatwoot
   db                      database (migrate)
@@ -68,8 +73,28 @@ if (cmd === "-V" || cmd === "--version") {
   process.exit(0);
 }
 
-// Fast path: key generation needs only node:crypto (no DB or HTTP stack).
-if (cmd === "secrets" && argv[1] === "generate-key" && !argv.includes("-h") && !argv.includes("--help")) {
+// Keep standalone tools independent of the server, database and model providers.
+if (["check", "studio", "learn", "outcomes", "adoption"].includes(cmd)) {
+  const args = argv.slice(1);
+  try {
+    switch (cmd) {
+      case "check": await (await import("./check.js")).runCheck(args); break;
+      case "studio": await (await import("./studio.js")).runStudio(args); break;
+      case "learn": await (await import("./learn.js")).runLearn(args, globalTenant); break;
+      case "outcomes": await (await import("./outcomes.js")).runOutcomes(args, globalTenant); break;
+      case "adoption": await (await import("./adoption.js")).runAdoption(args, VERSION, globalTenant); break;
+    }
+    if ((cmd === "check" || cmd === "studio") && process.env.REPLYLINE_ACTIVITY_FILE &&
+        !args.some(a => a === "--help" || a === "-h")) {
+      await (await import("./adoption.js")).recordActivity(cmd, process.env.REPLYLINE_ACTIVITY_FILE)
+        .catch(() => console.error("Could not update REPLYLINE_ACTIVITY_FILE."));
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(args.includes("--json") ? JSON.stringify({ error: { message } }) : `Error: ${message}`);
+    process.exitCode = cmd === "check" ? 2 : 1;
+  }
+} else if (cmd === "secrets" && argv[1] === "generate-key" && !argv.includes("-h") && !argv.includes("--help")) {
   const { formatPublicKey, generateKey, parsePrivateKey } = await import("../core/secrets.js");
   const key = generateKey();
   if (argv.includes("--json")) {
@@ -81,10 +106,7 @@ if (cmd === "secrets" && argv[1] === "generate-key" && !argv.includes("-h") && !
   console.log(`REPLYLINE_PUBLIC_KEY=${formatPublicKey(parsePrivateKey(key).public)}`);
   console.error("\nStore the private key in your secret manager. Without it the stored secrets cannot be recovered.");
   process.exit(0);
-}
-
-// Fast path: `serve` loads only the server, worker, and DB (never CLI commands or ingest/evals).
-if (cmd === "serve") {
+} else if (cmd === "serve") {
   if (argv.includes("-h") || argv.includes("--help")) {
     console.log("Usage: replyline serve [-p, --port <port>]\n\nStarts the server: Chatwoot webhooks, HTTP API channel, web panel and turn worker.");
     process.exit(0);

@@ -10,7 +10,7 @@ import { cookieHeader, html, htmlRes, raw, redirect, textRes, type HttpReq, type
 import { examplesPanel } from "./examples.js";
 import { roundsPanel, reviewPortal } from "./rounds.js";
 import { feedbackPanel } from "./feedback.js";
-import { page, icon, fmtDate } from "./layout.js";
+import { page, icon, fmtDate, tabs } from "./layout.js";
 
 const COOKIE = "rl_panel";
 const csrfFor = (token: string) => createHash("sha256").update(`${token}:csrf`).digest("hex").slice(0, 32);
@@ -32,7 +32,7 @@ const isHttps = (req: HttpReq) => req.header("x-forwarded-proto") === "https" ||
 export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
   const portal = req.path.match(/^\/panel\/([a-z0-9-]+)\/review\/([a-f0-9-]+)$/);
   if (portal) return reviewPortal(req,portal[1],portal[2]);
-  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|feedback|feedback\/rounds|metrics|knowledge|evals))?$/);
+  const m = req.path.match(/^\/panel\/([^/]+)(?:\/(faqs|examples|feedback|feedback\/rounds|metrics|knowledge|evals|outcomes|learn|inbox))?$/);
   if (!m) return textRes("Not Found", 404);
   const slug = decodeURIComponent(m[1]), section = m[2];
   const base = `/panel/${encodeURIComponent(slug)}`;
@@ -45,7 +45,8 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
       return htmlRes(html`<!doctype html><meta charset="utf-8"><title>Invalid link</title>
 <p style="font-family:system-ui;padding:32px">This link is not valid or was replaced. Get a new one with <code>replyline tenant panel ${slug}</code>.</p>`, 401);
     }
-    return redirect(req.query.get("tab") === "feedback" ? `${base}/feedback` : `${base}/faqs`, {
+    const selected = tabs.find(([tab]) => tab === req.query.get("tab"))?.[0] ?? "faqs";
+    return redirect(`${base}/${selected}`, {
       "set-cookie": cookieHeader(COOKIE, token!, { path: base, httpOnly: true, sameSite: "Strict", secure: isHttps(req), maxAge: 60 * 60 * 24 * 30 }),
     });
   }
@@ -68,6 +69,11 @@ export async function handlePanelRoute(req: HttpReq): Promise<HttpRes> {
     if (form.get("csrf") !== csrf) return textRes("This form expired: reload the page.", 403);
   }
 
+  if (req.method === "GET" || form) {
+    if (section === "inbox") return (await import("./inbox.js")).inboxPanel(t, req, csrfField, form);
+    if (section === "outcomes") return (await import("./outcomes.js")).outcomesPanel(t, req, csrfField, form);
+    if (section === "learn") return (await import("./learn.js")).learnPanel(t, req, csrfField, form);
+  }
   if (section === "feedback/rounds" && (req.method === "GET" || form)) return roundsPanel(t, req, csrfField, form);
   if (section === "examples" && (req.method === "GET" || form)) return examplesPanel(t, req, csrfField, form);
   if (section === "feedback" && (req.method === "GET" || form)) return feedbackPanel(t, req, csrfField, form);
