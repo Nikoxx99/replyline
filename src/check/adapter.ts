@@ -4,6 +4,17 @@ import type { Expectation, Suite } from "./suite.js";
 export type Message = { role: "user" | "assistant"; content: string };
 type Reply = { text: string; handoff?: boolean; tools?: string[]; context?: unknown };
 
+function substitute(value: unknown, values: Record<string, unknown>): unknown {
+  if (typeof value === "string") return Object.hasOwn(values, value) ? values[value] : value;
+  if (Array.isArray(value)) return value.map((item) => substitute(item, values));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of Object.entries(value)) out[k] = substitute(v, values);
+    return out;
+  }
+  return value;
+}
+
 export function requestBody(suite: Suite, url: URL, conversationId: string, user: string, history: Message[]): string {
   if (suite.request) {
     const values = {
@@ -11,9 +22,7 @@ export function requestBody(suite: Suite, url: URL, conversationId: string, user
       "$history": history, "$messages": [...history, { role: "user", content: user }],
     };
     // Substitute complete JSON values once. User messages stay literal, even if they contain placeholders.
-    const body = JSON.parse(JSON.stringify(suite.request), (_, v) =>
-      typeof v === "string" && Object.hasOwn(values, v) ? values[v as keyof typeof values] : v);
-    return JSON.stringify(body);
+    return JSON.stringify(substitute(suite.request, values));
   }
   if (/\/v1\/tenants\/[^/]+\/messages\/?$/.test(url.pathname)) {
     return JSON.stringify({ conversation_id: conversationId, message: { text: user, id: crypto.randomUUID() } });

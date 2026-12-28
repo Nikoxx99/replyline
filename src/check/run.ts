@@ -1,11 +1,12 @@
 import { grade, readReply, requestBody, type Message } from "./adapter.js";
 import type { Suite } from "./suite.js";
 
-type Target = { url: URL; timeout: number; token?: string };
+type Target = { url: URL; timeout: number; token?: string; concurrency?: number };
 type TurnResult = {
   user: string; reply?: string; handoff?: boolean; tools?: string[];
   passed: boolean; failures: string[]; durationMs: number;
 };
+type ScenarioResult = { name: string; passed: boolean; skipped: number; turns: TurnResult[] };
 
 async function post({ url, token, timeout }: Target, body: string): Promise<unknown> {
   const signal = AbortSignal.timeout(timeout);
@@ -41,8 +42,11 @@ async function post({ url, token, timeout }: Target, body: string): Promise<unkn
 }
 
 export async function runSuite(suite: Suite, target: Target) {
-  const scenarios = [];
-  for (const scenario of suite.scenarios) {
+  const scenarios = new Array<ScenarioResult>(suite.scenarios.length);
+  const workers = Math.max(1, Math.min(target.concurrency ?? 1, suite.scenarios.length || 1));
+  let next = 0;
+
+  async function runScenario(scenario: Suite["scenarios"][number]): Promise<ScenarioResult> {
     const conversationId = crypto.randomUUID();
     const history: Message[] = [];
     const turns: TurnResult[] = [];
@@ -62,11 +66,19 @@ export async function runSuite(suite: Suite, target: Target) {
         break;
       }
     }
-    scenarios.push({
+    return {
       name: scenario.name, passed: turns.every((turn) => turn.passed),
       skipped: scenario.turns.length - turns.length, turns,
-    });
+    };
   }
+
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < suite.scenarios.length) {
+      const index = next++;
+      scenarios[index] = await runScenario(suite.scenarios[index]);
+    }
+  }));
+
   const passed = scenarios.filter((s) => s.passed).length;
   return { total: scenarios.length, passed, failed: scenarios.length - passed, scenarios };
 }

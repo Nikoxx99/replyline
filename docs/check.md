@@ -40,7 +40,9 @@ Use HTTPS for remote targets. The suite cannot set the URL or read environment v
 
 ## Choose what to check
 
-Each scenario starts a fresh conversation. Turns run in order. You can omit `expect` on setup turns. Include at least one expectation per scenario. A turn passes when all its assertions pass.
+Each scenario starts a fresh conversation. Check runs up to four scenarios at once and reports them in file order. Use `--concurrency 1` for a shared test account or a rate-limited endpoint. The range is 1 to 32. Turns within each conversation always run in order.
+
+You can omit `expect` on setup turns. Include at least one expectation per scenario. A turn passes when all its assertions pass.
 
 | Assertion | Example | What passes |
 | --- | --- | --- |
@@ -123,6 +125,6 @@ An assertion failure leaves later turns running. A network or response error ski
 
 ## GitHub Actions
 
-Copy the [workflow](../examples/check/github-actions.yml) into `.github/workflows/check.yml` and put your suite in `tests/booking.yaml`. In the `test-bot` environment set the variable `TEST_BOT_URL` and, for a private bot, the secret `TEST_BOT_TOKEN`. The [action](../action.yml) installs its own pinned dependencies on Ubuntu and accepts `file`, `url`, `token` and `timeout`. Omit `file` to use the same discovery order as the CLI, including Studio's `replyline.check.json` at the repository root.
+Copy the [workflow](../examples/check/github-actions.yml) into `.github/workflows/check.yml` and put your suite in `tests/booking.yaml`. In the `test-bot` environment set the variable `TEST_BOT_URL` and, for a private bot, the secret `TEST_BOT_TOKEN`. The [action](../action.yml) accepts `file`, `url`, `token`, `timeout` and `concurrency`. Omit `file` to use the same discovery order as the CLI, including Studio's `replyline.check.json` at the repository root. JSON suites run directly on Node.js. For YAML suites the action also loads the pinned YAML parser.
 
 The example runs on pull requests from the same repository and on demand. Use an isolated test bot with no production access. Keep the URL in trusted workflow configuration, pin actions to reviewed commit SHAs and keep secrets out of untrusted pull requests.

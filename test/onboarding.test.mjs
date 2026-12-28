@@ -64,6 +64,10 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   assert.ok(checks.length >= 8 && checks.every((c) => c.ok && c.detail && c.fix === ""));
 
   mock = createServer((req, res) => {
+    if (req.url === "/chat") {
+      req.resume();
+      return res.end(JSON.stringify({ reply: "What is your order number? Tracking: TRK-4521." }));
+    }
     if (req.url.endsWith("/inboxes")) {
       res.writeHead(401, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: req.headers.api_access_token === "bot-token"
@@ -74,6 +78,8 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   }).listen(0, "127.0.0.1");
   await once(mock, "listening");
   const url = `http://127.0.0.1:${mock.address().port}`;
+  const yaml = resolve(import.meta.dirname, "../site/replyline.check.yaml");
+  assert.equal((await data("check", yaml, "--url", url + "/chat")).passed, 1);
   server = spawn(process.execPath, [cli, "serve"], { cwd, env });
   await once(server.stdout, "data");
   // Exercise the exact URL and body printed by init without executing a shell command.

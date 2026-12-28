@@ -12,48 +12,26 @@ inputs:
   timeout:
     description: Timeout in milliseconds per turn
     default: "30000"
+  concurrency:
+    description: Number of independent scenarios to run at once (1 to 32)
+    default: "4"
 runs:
   using: composite
   steps:
-    - name: Locate the action's package manager pin
-      id: package
-      shell: bash
-      run: |
-        echo "manifest=$(realpath --relative-to="$GITHUB_WORKSPACE" "$GITHUB_ACTION_PATH/package.json")" >> "$GITHUB_OUTPUT"
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version: "26"
         package-manager-cache: false
-    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      with:
-        package_json_file: ${{ steps.package.outputs.manifest }}
-    - name: Install the action's locked dependencies
-      shell: bash
-      env:
-        NODE_ENV: development
-      run: |
-        cd "$GITHUB_ACTION_PATH"
-        pnpm install --frozen-lockfile --ignore-scripts
     - name: Check conversations
       shell: bash
       env:
         CHECK_FILE: ${{ inputs.file }}
         CHECK_URL: ${{ inputs.url }}
         CHECK_TIMEOUT: ${{ inputs.timeout }}
+        CHECK_CONCURRENCY: ${{ inputs.concurrency }}
         REPLYLINE_CHECK_TOKEN: ${{ inputs.token }}
       run: |
-        cd "$GITHUB_ACTION_PATH"
         marker=$(node -p 'crypto.randomUUID()')
         echo "::stop-commands::$marker"
         trap 'echo "::$marker::"' EXIT
-        root=$(realpath "$GITHUB_WORKSPACE")
-        if [[ -z "$CHECK_FILE" ]]; then
-          for candidate in replyline.check.{yaml,yml,json}; do
-            if [[ -f "$root/$candidate" ]]; then CHECK_FILE=$candidate; break; fi
-          done
-        fi
-        if ! file=$(realpath -e -- "$root/$CHECK_FILE" 2>/dev/null) || [[ "$file" != "$root/"* || ! -f "$file" ]]; then
-          echo "Choose a check file inside the repository." >&2
-          exit 2
-        fi
-        node --import tsx src/cli/index.ts check --url="$CHECK_URL" --timeout="$CHECK_TIMEOUT" -- "$file"
+        node "$GITHUB_ACTION_PATH/src/check/action.ts"
