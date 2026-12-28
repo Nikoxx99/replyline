@@ -20,7 +20,9 @@
 | Tools | Declarative HTTP (URL, method, parameters, headers) | A business connects its API without writing code; the AI SDK decides when to call it. |
 | Secrets at rest | Hybrid post-quantum encryption (ML-KEM-1024 + X25519 → HKDF-SHA-512 → AES-256-GCM) from `node:crypto` | Bot tokens and API keys stolen in a database dump stay unreadable, now and against a future quantum computer, with no third-party crypto. |
 | Test mode | A fake model that implements the AI SDK interface | Tests go through the same `generateText` as production, tools included. |
-| Web panel | Server-rendered HTML with Hono, no UI framework | No build and no front-end dependencies; one private link per tenant. |
+| Web panel | Server-rendered HTML over Node HTTP | One private link per tenant. Separate scoped links let specialists review assigned examples. |
+| Studio and Check | Local commands with no database requirement | Studio exports the same config and flows as the engine. Check sends requests to an HTTP endpoint, so the bot can use any runtime. |
+| Goal tracking | Confirmed results per conversation and goal | The connected business or a staff member records outcomes. A handoff or an answer alone cannot establish success. |
 | Language of the product | English code, CLI, panel and docs; the agent answers in the customer's language | Anyone, anywhere can run it. Tenant-specific text (instructions, handoff message) is written by each business. |
 
 ## The life of a message
@@ -54,6 +56,8 @@ In a pilot (`only_contacts`) the intake drops the events of every other contact 
 - `learned_faqs`: what was learned, with status `pending`, `approved` or `rejected`.
 - `agent_tools`: each tenant's tools (URL, method, parameters, and headers encrypted in `headers_enc`).
 - `eval_cases` and `eval_runs`: test questions and the results of each run.
+- `outcome_goals` is part of tenant configuration. `outcomes` stores the latest result per goal and conversation. `outcome_receipts` stores hashed event keys and payload fingerprints for retries.
+- `learn_proposals` holds editable drafts, preview results and revisions. `learn_pattern_proposals` links each pattern to its latest proposal. A successful check binds a draft to the current agent and knowledge snapshot. Approval writes a document and an eval in the same transaction.
 - `turn_jobs`: one pending turn per conversation (`run_at`, `version` from a sequence, lease in `locked_until` held by `claimed_by`, `attempts`, `last_error`, the webhook's context, and `state`: the saved plan, how far its delivery got, Chatwoot's receipts and the results of tool calls that change data).
 - `conversation_state`: Replyline's own memory of a takeover (when a person last handled the conversation and their last message id), so late webhooks or a failed move to Open never wake the bot.
 - `flows` and `flow_sessions`: each tenant's flows (JSON, versioned) and where each conversation is in them, with what it captured.
@@ -70,7 +74,11 @@ src/
   channels/chatwoot.ts  Chatwoot clients: the bot inside conversations, and the admin used by `chatwoot connect`
   channels/api.ts       HTTP API channel for any app
   cli/flows.ts          flow, chat and chatwoot commands
-  panel/                web panel (FAQs, metrics, evals)
+  panel/                private workspace, inbox, reviews and outcome reports
+  studio/               draft generation, loopback simulator and exports
+  check/                conversation suites, HTTP adapter and assertions
+  core/outcomes.ts      goals, idempotent results and failure groups
+  core/learn*.ts        feedback patterns, draft checks and publication
   core/turn.ts          one turn: routing between flows and agent, delivery, handoffs; the Channel interface
   core/outbound.ts      messages the business starts (reminders, notices)
   core/jobs.ts          durable turns and the worker

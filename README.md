@@ -1,11 +1,36 @@
 # <img src="https://raw.githubusercontent.com/Nikoxx99/replyline/main/assets/brand/icon.svg" width="36" alt=""> Replyline — AI agents and menu chatbots
 
-Build a WhatsApp chatbot through Chatwoot, run a Chatwoot bot across inboxes, or connect an AI customer support agent and a menu bot to your own app over HTTP.
+Test your existing support bot over HTTP, or build one from your docs. Run it on your own infrastructure, connect WhatsApp through Chatwoot or use your app's API, and turn real mistakes into regression tests.
 
 [![npm](https://img.shields.io/npm/v/replyline.svg)](https://www.npmjs.com/package/replyline)
 [![Docker](https://img.shields.io/badge/Docker-GHCR-1F6FEB?logo=docker&logoColor=white)](https://github.com/Nikoxx99/replyline/pkgs/container/replyline)
 [![Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-10192D.svg)](https://github.com/Nikoxx99/replyline/blob/main/LICENSE)
 [![CI](https://github.com/Nikoxx99/replyline/actions/workflows/ci.yml/badge.svg)](https://github.com/Nikoxx99/replyline/actions/workflows/ci.yml)
+
+## Test a bot or build a draft
+
+Both commands run with Node.js 26+ and pnpm. Neither needs a Replyline database.
+
+**Already have a bot?** [Check](docs/check.md) runs multi-turn conversations against an HTTP endpoint. Assert what the bot says, which tools it calls and when it hands off. Run the same file on pull requests with the [GitHub Action](examples/check/github-actions.yml). Use a test endpoint with sandboxed tools, since these are real requests.
+
+```sh
+pnpm dlx replyline check replyline.check.yaml --url https://bot.example.com/chat
+```
+
+**Starting from your own material?** [Studio](docs/studio.md) turns a public page or local files into a draft. Open the private local link, edit the menu and answers, then download the configuration and tests. The simulator uses local search. Model responses can differ after deployment.
+
+```sh
+pnpm dlx replyline studio ./docs
+```
+
+Try both on the same example from this repository. Keep the first command running and use the printed Check endpoint in another terminal.
+
+```sh
+pnpm replyline studio examples/studio/bikes.md --tests bikes.check.json
+pnpm replyline check bikes.check.json --url "<printed Check endpoint>"
+```
+
+Once connected, track [paid orders, attended appointments or resolved issues](docs/outcomes.md). Use [Learn](docs/learn.md) to review recurring problems, test an answer and publish it with a regression case.
 
 ## Try a menu in 60 seconds
 
@@ -225,7 +250,7 @@ Any app can use the same flows, agent, tools and handoffs. Each tenant has one k
 | `contact` | `name`, `email`, `phone`, `id`: used by flows, templates and server-bound tool parameters |
 | `buttons` | Whether your app shows menu options as buttons (default `true`) |
 
-The response carries `replies` (with `options` for menus), `status` (`bot`, `human` or `resolved`), `handoff` (category, reason and the note for your team) and `actions` (labels, team, priority, attributes) for your app to apply. While the status is `human`, messages are stored but not answered. `POST /v1/tenants/<slug>/conversations/<id>/status` with `{"status": "bot" | "human" | "resolved"}` gives the conversation back to the bot or closes it (resolving proposes FAQs). A `503` means the message is stored but could not be answered yet: send it again with the same `message.id`.
+The response carries `replies` (with `options` for menus), `status` (`bot`, `human` or `resolved`), `handoff` (category, reason and the note for your team) and `actions` (labels, team, priority, attributes) for your app to apply. Completed turns include `tools`, the names of tools called, without arguments or results. While the status is `human`, messages are stored but not answered. `POST /v1/tenants/<slug>/conversations/<id>/status` with `{"status": "bot" | "human" | "resolved"}` gives the conversation back to the bot or closes it (resolving proposes FAQs). A `503` means the message is stored but could not be answered yet: send it again with the same `message.id`.
 
 ### Messages the business starts
 
@@ -364,6 +389,10 @@ pnpm replyline tenant panel my-shop --base-url https://bot.myshop.com
 
 It prints a private link for the tenant. Opening it starts a 30-day session in that browser. Creating another link invalidates the previous one and closes open sessions. The panel has:
 
+- **Inbox** shows the latest bot activity per conversation over 30 days. Open the original conversation in Chatwoot, or pause and resume the bot for HTTP conversations. The connected app still delivers human replies. Question previews require reply review to be enabled.
+- **[Outcomes](docs/outcomes.md)** tracks confirmed goals and minutes of staff time. Choose **Record outcome** from the inbox to carry over the conversation.
+- **[Learn](docs/learn.md)** groups corrections and missed goals. A person checks and approves proposed answers before they enter live knowledge.
+
 - **Examples**: [find human replies](docs/examples.md), edit the exchange, then choose training, evaluation or rejection. This queue is separate from live knowledge.
 - **Feedback** lets you [rate bot replies and compare two answers blind](docs/feedback.md). Invite specialists to [review selected cases independently](docs/feedback.md#review-rounds), resolve disagreements and export approved feedback.
 - **FAQs**: the learned ones, to fix and approve or reject one by one or in bulk.
@@ -437,6 +466,11 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `metrics [--days 30]` | Resolution without a human, handoff reasons and unanswered questions |
 | `ask <text>` | Asks the agent from the terminal, with its sources and tools |
 | `config export [file] [--knowledge]` | Writes the tenant's whole setup as JSON, without secrets |
+| `studio <url or path>` | Preview a draft and export its configuration and checks |
+| `check [file] --url <endpoint>` | Run conversation tests against an HTTP bot |
+| `learn patterns` | Find recurring mistakes and missed goals |
+| `outcomes report` | Inspect goal completion and staff time |
+| `adoption report` | Inspect [opt-in local usage and tenant activity](docs/adoption.md) |
 | `config apply <file> [--dry-run] [--prune] [--yes]` | Makes a tenant match the file, showing the plan first (`-t` applies it to another tenant) |
 | `config schema [-o file]` | JSON Schema of the config file |
 | `budget [slug] [--monthly-usd] [--monthly-tokens] [--warn-at] [--input-price] [--output-price] [--embedding-price] [--transcription-price] [--off]` | Monthly AI spending cap and this month's usage |
@@ -528,11 +562,13 @@ Done in v0.2:
 - [x] Metrics: resolution rate without a human, handoff reasons, unanswered questions.
 - [x] Automated evals with test questions per tenant.
 - [x] PDF, Word and web page ingest.
+- [x] Local bot drafts from documents and public pages with Studio.
+- [x] Multi-turn tests for HTTP bots and flows with Check and GitHub Actions.
+- [x] Review conversation activity, record business results and test proposed answers before publishing.
 
 Next:
 
-- [ ] Alerts when the queue gets stuck or handoffs spike, and a screen to read conversations.
-- [ ] Multi-turn evals that also cover flows.
+- [ ] Alerts when the queue gets stuck or handoffs spike.
 - [ ] A fallback model from another provider when the main one is down.
 - [ ] More channels without Chatwoot (WhatsApp Cloud API, Telegram) on the same `Channel` interface.
 - [ ] Scheduled refresh of web pages, not only with `kb refresh`.

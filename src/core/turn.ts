@@ -51,7 +51,7 @@ export type TurnResult =
   | { action: "answered"; messages: number; flow?: string }
   | { action: "handoff"; reason: string; category: string; messages: number; flow?: string };
 /** What a turn returns, with the messages it answered (the HTTP API stores its reply on them). */
-export type TurnOutcome = TurnResult & { burstIds?: number[] };
+export type TurnOutcome = TurnResult & { burstIds?: number[]; tools?: string[] };
 
 /** Tenant-wide routing for every handoff (agent or flow): team, labels and priority in Chatwoot. */
 export type HandoffRouting = { team_id?: number; labels?: string[]; priority?: Priority };
@@ -188,8 +188,9 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
     deliveries.push({ kind: "message", text, ...(items?.length ? { items } : {}) });
     texts.push(text);
   };
+  const tools: string[] = [];
   const plan = (p: { commit: Omit<TurnCommit, "botReply" | "burstIds">; result: TurnResult; handoff?: boolean }): Plan => ({
-    id: randomUUID(), deliveries, result: p.result, ...(p.handoff ? { handoff: true } : {}),
+    id: randomUUID(), deliveries, result: opts.job ? p.result : { ...p.result, tools }, ...(p.handoff ? { handoff: true } : {}),
     commit: { ...p.commit, botReply: texts.join("\n\n") || undefined, burstIds },
   });
   const handoff = (h: {
@@ -217,7 +218,11 @@ async function think(tenant: Tenant, conversationId: number, ctx: TurnContext, c
   }
 
   void channel.typing?.(conversationId, true);
-  const run = toolRunner(opts.job, toolContext(conversationId, ctx));
+  const execute = toolRunner(opts.job, toolContext(conversationId, ctx));
+  const run: typeof execute = (tool, input) => {
+    tools.push(tool.name);
+    return execute(tool, input);
+  };
 
   // ---- flows ----
   const { flow, session } = pickFlow(tenant, flows, rawSession, burst.at(-1)!.content, triggered);

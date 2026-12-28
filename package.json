@@ -1,7 +1,7 @@
 {
   "name": "replyline",
-  "version": "0.16.0",
-  "description": "Self-hosted AI customer support agents and menu chatbots for WhatsApp, Instagram and Telegram through Chatwoot, or any app via HTTP. Includes RAG, API tools and human handoff.",
+  "version": "0.17.0",
+  "description": "Test any HTTP chatbot in CI, build a support agent from your docs and improve it with reviewed replies. Self-hosted, with Chatwoot, WhatsApp, API tools and human handoff.",
   "author": "Nicolás Echeverry (https://nicodelatam.com)",
   "homepage": "https://nikoxx99.github.io/replyline/",
   "repository": {
@@ -18,12 +18,15 @@
     "replyline": "tsx src/cli/index.ts",
     "serve": "tsx src/cli/index.ts serve",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test --test-concurrency=1 test/unit.test.ts test/flows.test.ts test/e2e.test.ts test/channels.test.ts test/budget-config.test.ts test/stability.test.ts test/stability-process.test.ts",
-    "test:unit": "tsx --test test/unit.test.ts test/flows.test.ts",
+    "test": "tsx --test --test-concurrency=1 \"test/*.test.ts\"",
+    "test:unit": "tsx --test test/unit.test.ts test/flows.test.ts test/check.test.ts test/studio.test.ts",
     "bench": "tsx scripts/bench.ts",
     "smoke": "node scripts/smoke-bundle.mjs"
   },
   "keywords": [
+    "chatbot-testing",
+    "agent-evals",
+    "conversation-testing",
     "chatbot",
     "chatbot-framework",
     "whatsapp-bot",
@@ -71,6 +74,7 @@
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "unpdf": "^3.1.0",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "type": "module",

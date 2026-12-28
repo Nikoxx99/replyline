@@ -3,6 +3,7 @@
 //
 //   POST /v1/tenants/<slug>/messages                       Authorization: Bearer rlk_...
 //   POST /v1/tenants/<slug>/outbound                       a message the business starts (Chatwoot conversations)
+//   POST /v1/tenants/<slug>/outcomes                       record a business result
 //   POST /v1/tenants/<slug>/conversations/<id>/status      {"status": "bot" | "human" | "resolved"}
 //
 // The same flows, agent, tools, handoffs, learning and metrics run as with Chatwoot.
@@ -15,6 +16,7 @@ import { processTurn, resolveMedia, type Channel } from "../core/turn.js";
 import { validateSchema, type JsonSchema } from "../core/schema.js";
 import { config } from "../core/config.js";
 import { OutboundError, sendOutbound, type OutboundInput } from "../core/outbound.js";
+import { OutcomeError, recordOutcome } from "../core/outcomes.js";
 import { ChatwootClient } from "./chatwoot.js";
 import { jsonRes, type HttpReq, type HttpRes } from "./http.js";
 import type { SelectItem, Priority } from "./chatwoot.js";
@@ -113,7 +115,7 @@ const convStatus = async (tenantId: string, conversationId: number) =>
   (await query<{ status: Status }>("SELECT status FROM channel_conversations WHERE tenant_id=$1 AND conversation_id=$2", [tenantId, conversationId])).rows[0]?.status;
 
 /** What the API answered for a message, stored so the same request sent again gets the same answer (R05). */
-type StoredReply = { replies: ApiReply[]; actions: ApiAction[]; handoff?: { category: string; reason: string; note?: string } };
+type StoredReply = { replies: ApiReply[]; actions: ApiAction[]; tools?: string[]; handoff?: { category: string; reason: string; note?: string } };
 
 /** Handles one message from an outside app and returns what to show the customer. */
 export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
@@ -180,7 +182,7 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   if (result.action === "cancelled") base.status = (await convStatus(tenant.id, id)) ?? base.status;
   if (channel.status && channel.status !== base.status) { await setConvStatus(tenant.id, id, channel.status); base.status = channel.status; }
   const reply: StoredReply = {
-    replies: channel.replies, actions: channel.actions,
+    replies: channel.replies, actions: channel.actions, tools: result.tools ?? [],
     ...(result.action === "handoff" ? { handoff: { category: result.category, reason: result.reason, note: channel.notes.at(-1) } } : {}),
   };
   if (result.burstIds?.length) {
@@ -210,7 +212,8 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
   const mMsg = req.path.match(/^\/v1\/tenants\/([^/]+)\/messages$/);
   const mStat = mMsg ? null : req.path.match(/^\/v1\/tenants\/([^/]+)\/conversations\/([^/]+)\/status$/);
   const mOut = req.path.match(/^\/v1\/tenants\/([^/]+)\/outbound$/);
-  const slug = decodeURIComponent((mMsg ?? mStat ?? mOut)?.[1] ?? "");
+  const mOutcome = req.path.match(/^\/v1\/tenants\/([^/]+)\/outcomes$/);
+  const slug = decodeURIComponent((mMsg ?? mStat ?? mOut ?? mOutcome)?.[1] ?? "");
   if (!slug) return jsonRes({ error: { code: "not_found", message: "Not found." } }, 404);
 
   let tenant: Tenant;
@@ -224,9 +227,21 @@ export async function handleApiRoute(req: HttpReq): Promise<HttpRes> {
   }
 
   // Read body outside JSON.parse's catch so BodyTooLargeError propagates as HTTP 413.
-  const raw = await req.text();
+  const raw = await req.text(mOutcome ? 4096 : undefined);
   let body: any = null;
   try { body = JSON.parse(raw); } catch {}
+
+  if (mOutcome) {
+    try {
+      return jsonRes(await inProgress(recordOutcome(tenant.id, body)));
+    } catch (e) {
+      if (e instanceof OutcomeError) {
+        const code = e.status === 409 ? "id_conflict" : e.status === 404 ? "not_found" : "invalid_request";
+        return jsonRes({ error: { code, message: e.message } }, e.status);
+      }
+      return jsonRes({ error: { code: "temporarily_unavailable", message: "Retry with the same event ID.", retry: true } }, 503);
+    }
+  }
 
   if (mOut) {
     const parsed = validateSchema<OutboundInput>(OUTBOUND_SCHEMA, body);

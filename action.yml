@@ -1,0 +1,37 @@
+name: Replyline Check
+description: Run multi-turn conversation tests against an HTTP bot
+inputs:
+  url:
+    description: Full HTTP or HTTPS endpoint for the bot
+    required: true
+  file:
+    description: JSON or YAML file relative to the caller's repository. Defaults to replyline.check.yaml, .yml or .json.
+  token:
+    description: Optional bearer token for the bot
+    required: false
+  timeout:
+    description: Timeout in milliseconds per turn
+    default: "30000"
+  concurrency:
+    description: Number of independent scenarios to run at once (1 to 32)
+    default: "4"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: "26"
+        package-manager-cache: false
+    - name: Check conversations
+      shell: bash
+      env:
+        CHECK_FILE: ${{ inputs.file }}
+        CHECK_URL: ${{ inputs.url }}
+        CHECK_TIMEOUT: ${{ inputs.timeout }}
+        CHECK_CONCURRENCY: ${{ inputs.concurrency }}
+        REPLYLINE_CHECK_TOKEN: ${{ inputs.token }}
+      run: |
+        marker=$(node -p 'crypto.randomUUID()')
+        echo "::stop-commands::$marker"
+        trap 'echo "::$marker::"' EXIT
+        node "$GITHUB_ACTION_PATH/src/check/action.ts"

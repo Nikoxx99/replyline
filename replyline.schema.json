@@ -237,6 +237,32 @@
         "additionalProperties": false
       }
     },
+    "goals": {
+      "description": "Outcome goals. Leave out to keep existing goals. Pruning retires goals and preserves results.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "pattern": "^[a-z][a-z_-]{0,47}$"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[\\p{L}\\p{M}][\\p{L}\\p{M} &’'()/-]{0,79}$"
+          },
+          "active": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "goal",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
     "knowledge": {
       "description": "left out: the knowledge base is not touched",
       "type": "array",

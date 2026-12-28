@@ -1,0 +1,22 @@
+{
+  "scenarios": [
+    {
+      "name": "Look up a shipment before escalating",
+      "turns": [
+        {
+          "user": "Where is my order DEMO-123?",
+          "expect": {
+            "contains": "in transit",
+            "context": { "order.id": "DEMO-123" },
+            "tools": ["track_order"],
+            "notTools": ["cancel_order"]
+          }
+        },
+        {
+          "user": "Please connect me with a person.",
+          "expect": { "handoff": true }
+        }
+      ]
+    }
+  ]
+}

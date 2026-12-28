@@ -33,6 +33,10 @@ test("the packaged quickstart works from an empty directory, twice, without mode
     return JSON.parse(result.stderr || result.stdout);
   };
   const before = await failure("doctor");
+  const offline = await run(process.execPath, [cli, "outcomes", "report", "--tenant", "offline", "--json"],
+    { cwd, env: { ...env, DATABASE_URL: "postgres://localhost:1/unreachable" } }).catch(e => e);
+  assert.equal(offline.code, 1);
+  assert.match(JSON.parse(offline.stderr).error.message, /DATABASE_URL/);
   assert.ok(before.checks.some((c) => c.name === "Migrations" && !c.ok && c.fix.includes("db migrate")));
   assert.match((await failure("tenant", "list")).error.message, /run replyline db migrate/);
 
@@ -60,6 +64,10 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   assert.ok(checks.length >= 8 && checks.every((c) => c.ok && c.detail && c.fix === ""));
 
   mock = createServer((req, res) => {
+    if (req.url === "/chat") {
+      req.resume();
+      return res.end(JSON.stringify({ reply: "What is your order number? Tracking: TRK-4521." }));
+    }
     if (req.url.endsWith("/inboxes")) {
       res.writeHead(401, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: req.headers.api_access_token === "bot-token"
@@ -70,6 +78,8 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   }).listen(0, "127.0.0.1");
   await once(mock, "listening");
   const url = `http://127.0.0.1:${mock.address().port}`;
+  const yaml = resolve(import.meta.dirname, "../site/replyline.check.yaml");
+  assert.equal((await data("check", yaml, "--url", url + "/chat")).passed, 1);
   server = spawn(process.execPath, [cli, "serve"], { cwd, env });
   await once(server.stdout, "data");
   // Exercise the exact URL and body printed by init without executing a shell command.
@@ -81,6 +91,26 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   const answer = await response.json();
   assert.equal(answer.result, "answered");
   assert.match(answer.replies[0].text, /Hi Ana!.*Track my order/s);
+
+  // Use the same generated scenarios against the real engine, with the
+  // bundled HTTP adapter and a different workspace than the quickstart.
+  const bikes = resolve(import.meta.dirname, "../examples/studio/bikes.md");
+  const spec = resolve(import.meta.dirname, "../examples/studio/openapi.json");
+  const draft = await data("studio", bikes, "--openapi", spec, "--tests", "bike-tests.json");
+  writeFileSync(join(cwd, "bike-bot.json"), JSON.stringify(draft));
+  const slug = draft.tenant.slug;
+  assert.equal((await data("config", "apply", "bike-bot.json")).applied, true);
+  const proposals = await data("-t", slug, "tool", "list");
+  assert.ok(proposals.length && proposals.every(tool => tool.active === false));
+  const key = await data("tenant", "api-key", slug);
+  const report = await run(process.execPath, [cli, "check", "bike-tests.json", "--json",
+    "--url", endpoint.replace("/" + first.tenant + "/", "/" + slug + "/")],
+    { cwd, env: { ...env, REPLYLINE_CHECK_TOKEN: key.api_key, REPLYLINE_ACTIVITY_FILE: "usage.log" } });
+  const results = JSON.parse(report.stdout);
+  assert.ok(results.total > 1);
+  assert.equal(results.passed, results.total);
+  assert.equal((await data("-t", slug, "adoption", "report")).tenant.conversations, results.total);
+  assert.match(readFileSync(join(cwd, "usage.log"), "utf8"), / check\n$/);
 
   mkdirSync(join(cwd, "knowledge"));
   writeFileSync(join(cwd, "knowledge/empty.md"), "");

@@ -78,15 +78,16 @@ export function validate(input: ToolInput) {
   }
 }
 
-export async function addTool(tenantId: string, input: ToolInput): Promise<AgentTool> {
+export async function addTool(tenantId: string, input: ToolInput, active?: boolean): Promise<AgentTool> {
   validate(input);
   const { rows } = await query<ToolRow>(
-    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters, context, claim)
-     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7,$8,$9)
+    `INSERT INTO agent_tools (tenant_id, name, description, method, url, headers, headers_enc, parameters, context, claim, active)
+     VALUES ($1,$2,$3,$4,$5,'{}',$6,$7,$8,$9,coalesce($10::boolean,true))
      ON CONFLICT (tenant_id, name) DO UPDATE SET description=EXCLUDED.description, method=EXCLUDED.method, url=EXCLUDED.url,
-       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, context=EXCLUDED.context, claim=EXCLUDED.claim, updated_at=now() RETURNING *`,
+       headers='{}', headers_enc=EXCLUDED.headers_enc, parameters=EXCLUDED.parameters, context=EXCLUDED.context, claim=EXCLUDED.claim,
+       active=coalesce($10::boolean, agent_tools.active), updated_at=now() RETURNING *`,
     [tenantId, input.name, input.description.trim(), input.method ?? "GET", input.url,
-      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? []), input.context ?? false, input.claim || null],
+      encryptSecret(JSON.stringify(input.headers ?? {}), FIELD_TOOL_HEADERS), JSON.stringify(input.parameters ?? []), input.context ?? false, input.claim || null, active],
   );
   return fromRow(rows[0]);
 }
