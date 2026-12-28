@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { query } from "./db.js";
 import { checkFlow, deleteFlow, listFlows, saveFlow, setFlowActive, type Flow } from "./flows.js";
-import { addTool, deleteTool, listTools, setToolActive, validate as validateTool, TOOL_SOURCES } from "./tools.js";
+import { addTool, deleteTool, listTools, validate as validateTool, TOOL_SOURCES } from "./tools.js";
 import { addCase, deleteCase, listCases, type EvalCase } from "./evals.js";
 import { deleteDocument, listDocuments, updateDocument, upsertDocument } from "./knowledge.js";
 import { createTenant, getTenant, setSearchLanguage, updateSettings, updateTenant, TenantNotFoundError, type Tenant } from "./tenants.js";
@@ -335,8 +335,8 @@ export async function applyConfig(input: unknown, opts: { slug?: string; prune?:
     for (const tool of file.tools) {
       const action = todo("tool", tool.name);
       if (action === "unchanged") continue;
-      await addTool(tenant.id, { ...tool, headers: r.headers.get(tool.name) ?? {} });
-      await setToolActive(tenant.id, tool.name, tool.active);
+      // A Studio proposal must never become callable between two statements.
+      await addTool(tenant.id, { ...tool, headers: r.headers.get(tool.name) ?? {} }, tool.active);
     }
     for (const [i, flow] of r.flows.entries()) {
       if (todo("flow", flow.id) === "unchanged") continue;

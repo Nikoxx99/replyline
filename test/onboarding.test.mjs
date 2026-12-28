@@ -85,10 +85,13 @@ test("the packaged quickstart works from an empty directory, twice, without mode
   // Use the same generated scenarios against the real engine, with the
   // bundled HTTP adapter and a different workspace than the quickstart.
   const bikes = resolve(import.meta.dirname, "../examples/studio/bikes.md");
-  const draft = await data("studio", bikes, "--tests", "bike-tests.json");
+  const spec = resolve(import.meta.dirname, "../examples/studio/openapi.json");
+  const draft = await data("studio", bikes, "--openapi", spec, "--tests", "bike-tests.json");
   writeFileSync(join(cwd, "bike-bot.json"), JSON.stringify(draft));
   const slug = draft.tenant.slug;
   assert.equal((await data("config", "apply", "bike-bot.json")).applied, true);
+  const proposals = await data("-t", slug, "tool", "list");
+  assert.ok(proposals.length && proposals.every(tool => tool.active === false));
   const key = await data("tenant", "api-key", slug);
   const report = await run(process.execPath, [cli, "check", "bike-tests.json", "--json",
     "--url", endpoint.replace("/" + first.tenant + "/", "/" + slug + "/")],
