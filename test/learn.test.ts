@@ -17,6 +17,7 @@ import { handlePanelRoute } from "../src/panel/panel.js";
 
 test("business names, locations, marked prices and general policies survive privacy checks", () => {
   for (const text of ["Harbor Cycles accepts Apple Pay.", "Visit Buenos Aires.", "El precio es $50.000 COP.",
+    "La consulta cuesta 80.000 pesos.", "El total es 120000 COP.", "The plan costs $150.00 per month.",
     "Hello there, bookings open today.", "El paciente debe llegar temprano."]) assert.equal(reusable(text), text);
   for (const text of ["Hola Juan.", "Patient Mary", "La cita cuesta $50.000, llama al 3001234567",
     "My name is John.", "Call 1234567", "See [email]"]) assert.equal(reusable(text), "");
@@ -114,6 +115,13 @@ test("review, preview and concurrent publication create one real source and one 
   await assert.rejects(rejectProposal(t,draft.id,draft.revision),/changed/);
   const [a,b] = await Promise.all([publishProposal(t,draft.id,true),publishProposal(t,draft.id,true)]);
   assert.equal(a.document_id,b.document_id);
+  assert.deepEqual((await learnPatterns(t))[0].proposal,{id:draft.id,status:"published"});
+  const app = createHttpApp(handlePanelRoute);
+  const page = await app.request("/panel/"+t.slug+"/learn",{headers:{cookie:"rl_panel="+await rotatePanelToken(t.slug)}});
+  const body = await page.text();
+  assert.ok(body.includes("?id="+draft.id));
+  assert.match(body,/Published/);
+  assert.doesNotMatch(body,/>Propose</);
   assert.equal((await listDocuments(t.id)).length,1);
   assert.equal((await listCases(t.id)).length,1);
   assert.equal((await runEvals(t)).passed,1);
@@ -138,6 +146,7 @@ test("an edit, handoff, changed knowledge or rejection blocks publication",async
   assert.equal(redraft.preview,null);
   await assert.rejects(publishProposal(t,draft.id,true),/successful check/);
   await rejectProposal(t,draft.id);
+  assert.deepEqual((await learnPatterns(t))[0].proposal,{id:draft.id,status:"rejected"});
   await assert.rejects(checkProposal(t,draft.id),/unavailable/);
   assert.deepEqual(await listCases(t.id),[]);
 });

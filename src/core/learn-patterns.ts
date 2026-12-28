@@ -3,6 +3,7 @@ import { query } from "./db.js";
 import { ExampleError, maskExample } from "./examples.js";
 import type { Rating } from "./feedback.js";
 import { stripAccents } from "./flows.js";
+import type { Proposal } from "./learn.js";
 import { outcomeFailures, OUTCOME_REASONS } from "./outcomes.js";
 import type { Tenant } from "./tenants.js";
 
@@ -15,7 +16,9 @@ export function reusable(text: string) {
   const value = text.trim().normalize("NFKC");
   if (!value || value.length > 2000 || /[\p{Cc}\p{Cf}]/u.test(value.replace(/[\n\r\t]/g, ""))) return "";
   // Screen the rest of the text normally even when a marked price has five or more digits.
-  const screened = value.replace(/(?:[$€£]|\b(?:COP|USD|EUR)\b)\s*(?:\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,8})(?:[.,]\d{2})?(?![\d]|[.,]\d)/gu, "amount");
+  const screened = value
+    .replace(/(?:[$€£]|\b(?:COP|USD|EUR)\b)\s*(?:\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,8})(?:[.,]\d{2})?(?!\d|[.,]\d)/giu, "amount")
+    .replace(/(?<![\w.,#])(?:\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,8})(?:[.,]\d{2})?\s*(?:pesos|COP|USD|EUR|euros|dollars)\b/giu, "amount");
   if (maskExample(screened) !== screened || /@|\[(email|number|link|phone|name|address)\]|\b\w+\.[a-z]{2,}\b|(?:\d[\s._/-]*){5}|#\d|(?:\p{L}+\d+){2}/iu.test(screened)) return "";
   if (/\b(?:my name is|i am called|me llamo|mi nombre es|dear|mr|mrs|ms|sr|sra|dr)\b/iu.test(value)) return "";
   if (/\b(?:[Pp]atient|[Pp]aciente|[Hh]i|[Hh]ello|[Hh]ola)[,:]?\s+\p{Lu}\p{Ll}+/u.test(value)) return "";
@@ -27,6 +30,7 @@ type Evidence = { source: LearnSource; question: string; answer: string };
 export type Pattern = Evidence & {
   id: string; count: number; similar: Evidence[]; goal?: string; reason?: string; title: string;
   days?: number; needsRewrite?: boolean;
+  proposal?: Pick<Proposal,"id" | "status">;
 };
 type Review = {
   source: LearnSource; question: string | null; ratings: Rating[]; replies: string[] | null;
@@ -123,6 +127,14 @@ export async function learnPatterns(t: Tenant, period = 30): Promise<Pattern[]> 
       title: `${name} · ${OUTCOME_REASONS[reason]}`, count, days,
       question: "", answer: "", similar: [],
     });
+  }
+  if (groups.length) {
+    const {rows} = await query<{pattern_id: string; id: string; status: Proposal["status"]}>(`
+      SELECT link.pattern_id,p.id,p.status FROM learn_pattern_proposals link
+      JOIN learn_proposals p ON p.tenant_id=link.tenant_id AND p.id=link.proposal_id
+      WHERE link.tenant_id=$1 AND link.pattern_id=ANY($2::text[])`, [t.id,groups.map(g=>g.id)]);
+    const byPattern = new Map(rows.map(({pattern_id,...p}) => [pattern_id,p]));
+    for (const g of groups) g.proposal = byPattern.get(g.id);
   }
   return groups.sort((a,b) => b.count - a.count || a.id.localeCompare(b.id));
 }

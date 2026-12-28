@@ -50,10 +50,13 @@ function fields(input: Edits, base: {question: string; answer: string}) {
 export async function propose(t: Tenant, pattern: string, edits: Edits, days = 30) {
   const group = findPattern(await learnPatterns(t,days), pattern);
   const { question, answer, include, fingerprint } = fields(edits, group);
-  const {rows} = await query<Proposal>(`INSERT INTO learn_proposals
+  const {rows} = await query<Proposal>(`WITH saved AS (INSERT INTO learn_proposals
       (tenant_id,source,occurrences,question,answer,must_include,fingerprint) VALUES ($1,$2,$3,$4,$5,$6,$7)
-    ON CONFLICT (tenant_id,fingerprint) DO UPDATE SET fingerprint=EXCLUDED.fingerprint RETURNING ${columns}`,
-    [t.id,group.source,group.count,question,answer,include,fingerprint]);
+    ON CONFLICT (tenant_id,fingerprint) DO UPDATE SET fingerprint=EXCLUDED.fingerprint RETURNING ${columns}),
+    linked AS (INSERT INTO learn_pattern_proposals (tenant_id,pattern_id,proposal_id)
+      SELECT $1,$8,id FROM saved
+      ON CONFLICT (tenant_id,pattern_id) DO UPDATE SET proposal_id=EXCLUDED.proposal_id)
+    SELECT * FROM saved`, [t.id,group.source,group.count,question,answer,include,fingerprint,group.id]);
   return rows[0];
 }
 

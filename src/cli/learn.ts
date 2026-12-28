@@ -33,7 +33,7 @@ export async function runLearn(args: string[], tenant?: string): Promise<void> {
     if (v.json) return console.log(JSON.stringify(rows,null,2));
     if (!rows.length) return console.log("No patterns yet. Review replies in Feedback or record a missed goal.");
     for (const g of rows) console.log(g.needsRewrite ? `${g.count} bot replies need a rewrite in Feedback.` :
-      `${g.id}  ${g.count} × ${g.source}  ${g.title}${g.answer && g.question ? "\n  " + g.answer : ""}`);
+      `${g.id}  ${g.count} × ${g.source}  ${g.title}${g.proposal ? "  " + g.proposal.status + " " + g.proposal.id : ""}${g.answer && g.question ? "\n  " + g.answer : ""}`);
     return;
   }
   if (command === "list") {
