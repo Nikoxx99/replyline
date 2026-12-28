@@ -99,7 +99,9 @@ export function isModelOutage(e: any): boolean {
  */
 export const visibleText = (text: string) =>
   text.replace(/<\|(channel|tool_call|tool_response)>[\s\S]*?(?:<\1\|>|$)/g, "").replace(/<think>[\s\S]*?(?:<\/think>|$)/g, "")
-    .replace(/<\|?(?:channel|tool_call|tool_response|turn|think)\|?>|<\/think>/g, "").trim();
+    .replace(/<\|?(?:channel|tool_call|tool_response|turn|think)\|?>|<\/think>/g, "")
+    // Some servers drop the marks and leave the channel's name alone on the first line.
+    .replace(/^\s*thought[ \t]*\r?\n/, "").trim();
 
 /** Generates text without tools (learning, descriptions). */
 export async function complete(system: string, messages: ModelMessage[], name?: string): Promise<string> {
