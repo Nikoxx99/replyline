@@ -182,7 +182,7 @@ test("drafts are scored blind in the panel, exported with their context and usab
   const headers = { cookie: "rl_panel=" + await rotatePanelToken(t.slug) }, path = `/panel/${t.slug}/feedback`;
   const get = async (params = "") => (await app.request(path + params, { headers })).text();
   const page = await get();
-  if (process.env.DRAFTS_PREVIEW_FILE) writeFileSync(process.env.DRAFTS_PREVIEW_FILE, page);
+  if (process.env.DRAFTS_PREVIEW_FILE) writeFileSync(process.env.DRAFTS_PREVIEW_FILE, page.replace(/name="csrf" value="[^"]+"/, ""));
   assert.match(page, /aria-current="page">Drafts/);
   assert.match(page, /Hello &lt;script&gt; \[email\]/);
   assert.match(page, /Ten dollars to any city/);

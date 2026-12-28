@@ -81,6 +81,7 @@ jobs:
         env:
           PANEL_PREVIEW_FILE: ${{ runner.temp }}/examples.html
           FEEDBACK_PREVIEW_FILE: ${{ runner.temp }}/feedback.html
+          DRAFTS_PREVIEW_FILE: ${{ runner.temp }}/drafts.html
           REVIEW_PREVIEW_FILE: ${{ runner.temp }}/review.html
           WORKSPACE_PREVIEW_DIR: ${{ runner.temp }}
       - run: pnpm build
@@ -110,6 +111,8 @@ jobs:
           google-chrome --headless --force-dark-mode --window-size=390,844 --screenshot=mobile.png "file://$PWD/examples.html"
           google-chrome --headless --window-size=1920,1080 --screenshot=feedback-desktop.png "file://$PWD/feedback.html"
           google-chrome --headless --force-dark-mode --window-size=390,1100 --screenshot=feedback-mobile.png "file://$PWD/feedback.html"
+          google-chrome --headless --window-size=1920,1600 --screenshot=drafts-desktop.png "file://$PWD/drafts.html"
+          google-chrome --headless --force-dark-mode --window-size=390,2600 --screenshot=drafts-mobile.png "file://$PWD/drafts.html"
           google-chrome --headless --window-size=1920,1080 --screenshot=review-desktop.png "file://$PWD/review.html"
           google-chrome --headless --force-dark-mode --window-size=390,1350 --screenshot=review-mobile.png "file://$PWD/review.html"
           cp -r "$GITHUB_WORKSPACE/site" "$PWD/landing"
@@ -128,6 +131,7 @@ jobs:
             ${{ runner.temp }}/mobile.png
             ${{ runner.temp }}/feedback-desktop.png
             ${{ runner.temp }}/feedback-mobile.png
+            ${{ runner.temp }}/drafts-*.png
             ${{ runner.temp }}/review-desktop.png
             ${{ runner.temp }}/review-mobile.png
             ${{ runner.temp }}/inbox-*.png
