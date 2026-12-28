@@ -23,7 +23,7 @@ scenarios:
 Replace the URL with the endpoint that accepts a customer message.
 
 ```sh
-pnpm dlx replyline check --url https://bot.example.com/chat
+pnpm dlx replyline@0.17.1 check --url https://bot.example.com/chat
 ```
 
 With the CLI installed, run `replyline check [file] --url <endpoint>`. From this repository use `pnpm replyline check` with the same arguments. Without a file, Check looks for `replyline.check.yaml`, `replyline.check.yml` and `replyline.check.json` in that order. [Studio](studio.md) exports a ready-to-run JSON file. Try it against the private **Check endpoint** printed by Studio while the simulator is running.

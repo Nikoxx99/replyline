@@ -1,6 +1,6 @@
 {
   "name": "replyline",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Test any HTTP chatbot in CI, build a support agent from your docs and improve it with reviewed replies. Self-hosted, with Chatwoot, WhatsApp, API tools and human handoff.",
   "author": "Nicolás Echeverry (https://nicodelatam.com)",
   "homepage": "https://nikoxx99.github.io/replyline/",

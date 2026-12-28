@@ -38,12 +38,14 @@ export function extractDraft(sources: Source[]): Draft {
     }
     const content = source.content.replaceAll("\0", "").split(/\r?\n/);
     const labeled = /^(?:[-*] )?([^:\n]{2,60}):[ \t]+(.+)$/;
-    const useLabels = !content.some(line => /^#{1,6}\s|^Q:/i.test(line)) && content.filter(line => labeled.test(line)).length > 1;
+    // In a structured document the answer itself may ask a follow-up question.
+    const explicitHeadings = content.some(line => /^#{1,6}\s+\S|^Q:\s*\S/i.test(line));
+    const useLabels = !explicitHeadings && content.filter(line => labeled.test(line)).length > 1;
     for (const line of content) {
       const pair = useLabels && line.match(labeled);
       if (pair) { flush(); title = pair[1]; lines.push(pair[2]); continue; }
       const heading = line.match(/^#{1,6}\s+(.+)$/)?.[1] ?? line.match(/^Q:\s*(.+)$/i)?.[1]
-        ?? (line.length <= 160 && line.endsWith("?") ? line : undefined);
+        ?? (!explicitHeadings && !useLabels && line.length <= 160 && line.endsWith("?") ? line : undefined);
       if (heading) { flush(); title = heading.trim(); }
       else lines.push(line);
     }

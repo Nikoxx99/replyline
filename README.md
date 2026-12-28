@@ -14,13 +14,13 @@ Both commands run with Node.js 26+ and pnpm. Neither needs a Replyline database.
 **Already have a bot?** [Check](docs/check.md) runs multi-turn conversations against an HTTP endpoint. Assert what the bot says, which tools it calls and when it hands off. Run the same file on pull requests with the [GitHub Action](examples/check/github-actions.yml). Use a test endpoint with sandboxed tools, since these are real requests.
 
 ```sh
-pnpm dlx replyline check replyline.check.yaml --url https://bot.example.com/chat
+pnpm dlx replyline@0.17.1 check replyline.check.yaml --url https://bot.example.com/chat
 ```
 
 **Starting from your own material?** [Studio](docs/studio.md) turns a public page or local files into a draft. Open the private local link, edit the menu and answers, then download the configuration and tests. The simulator uses local search. Model responses can differ after deployment.
 
 ```sh
-pnpm dlx replyline studio ./docs
+pnpm dlx replyline@0.17.1 studio ./docs
 ```
 
 Try both on the same example from this repository. Keep the first command running and use the printed Check endpoint in another terminal.
@@ -38,17 +38,17 @@ With Node 26+ and pnpm, download the [support flow](https://github.com/Nikoxx99/
 
 ```bash
 curl -fsSLo support.json https://raw.githubusercontent.com/Nikoxx99/replyline/main/examples/flows/support.json
-pnpm dlx replyline flow validate support.json --offline
-pnpm dlx replyline flow test support.json --say hi --say 3 --say "12 blue mugs"
+pnpm dlx replyline@0.17.1 flow validate support.json --offline
+pnpm dlx replyline@0.17.1 flow test support.json --say hi --say 3 --say "12 blue mugs"
 ```
 
-The bot asks what you need, then hands the request to sales with the private note `Sales lead from Alex: 12 blue mugs`. For an interactive session, run `pnpm dlx replyline flow test support.json`.
+The bot asks what you need, then hands the request to sales with the private note `Sales lead from Alex: 12 blue mugs`. For an interactive session, run `pnpm dlx replyline@0.17.1 flow test support.json`.
 
 ## Install
 
 [Start with Docker or the npm package](#get-started) · [Connect Chatwoot](#with-chatwoot) · [Use the HTTP API](#the-http-api-channel) · [Website](https://nikoxx99.github.io/replyline/)
 
-For a permanent CLI install, run `pnpm add -g replyline`. The commands below use `replyline` for that install. Without a global install, use `pnpm dlx replyline`. From a clone with dependencies installed, use `pnpm replyline`.
+For a permanent CLI install, run `pnpm add -g replyline@0.17.1`. The commands below use `replyline` for that install. Without a global install, use `pnpm dlx replyline@0.17.1`. From a clone with dependencies installed, use `pnpm replyline`.
 
 ## How Replyline works
 
@@ -119,9 +119,9 @@ Use Node.js 26+ and Postgres 16+ with pgvector. Ubuntu's bundled Corepack can fa
 mkdir my-bot && cd my-bot
 # If your database differs from postgres://replyline:replyline@localhost:5432/replyline,
 # export DATABASE_URL for every command, or set it in .env before init.
-pnpm dlx replyline init
-pnpm dlx replyline doctor
-pnpm dlx replyline serve
+pnpm dlx replyline@0.17.1 init
+pnpm dlx replyline@0.17.1 doctor
+pnpm dlx replyline@0.17.1 serve
 ```
 
 Run the curl printed by `init` in another terminal. You should see “Hi Ana!” and four choices, including “Buy or get a quote”. Send a new `message.id` for each new message. Keep the same `conversation_id` to continue the chat.
