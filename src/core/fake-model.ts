@@ -81,10 +81,11 @@ function decide(options: LanguageModelV4CallOptions): LanguageModelV4Content[] {
 // Rough counts (4 characters per token) so budgets can be tested without keys.
 const approxTokens = (x: unknown) => Math.ceil(JSON.stringify(x ?? "").length / 4);
 
-export const createFakeModel = (): LanguageModelV4 => ({
-  specificationVersion: "v4", provider: "fake", modelId: "fake", supportedUrls: {},
+/** Another model name answers in its own words, so two models can be told apart in tests. */
+export const createFakeModel = (name?: string): LanguageModelV4 => ({
+  specificationVersion: "v4", provider: "fake", modelId: name ?? "fake", supportedUrls: {},
   async doGenerate(options) {
-    const content = decide(options);
+    const content = decide(options).map((c) => (name && c.type === "text" && !c.text.startsWith("HANDOFF") ? { ...c, text: `Sure! ${c.text}` } : c));
     const inTok = approxTokens(options.prompt), outTok = approxTokens(content);
     return {
       content, warnings: [],

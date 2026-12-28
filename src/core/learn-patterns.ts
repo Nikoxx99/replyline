@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { query } from "./db.js";
 import { ExampleError, maskExample } from "./examples.js";
-import type { Rating } from "./feedback.js";
+import type { Rating } from "./rubric.js";
 import { stripAccents } from "./flows.js";
 import type { Proposal } from "./learn.js";
 import { outcomeFailures, OUTCOME_REASONS } from "./outcomes.js";
@@ -33,7 +33,7 @@ export type Pattern = Evidence & {
   proposal?: Pick<Proposal,"id" | "status">;
 };
 type Review = {
-  source: LearnSource; question: string | null; ratings: Rating[]; replies: string[] | null;
+  source: LearnSource | "draft"; question: string | null; ratings: Rating[]; replies: string[] | null;
 };
 
 // A case sent to specialists leaves the ordinary queue, including while flagged or excluded.
@@ -45,7 +45,7 @@ async function evidence(t: Tenant) {
      FROM review_cases c JOIN review_votes v ON v.tenant_id=$1 AND v.round_id=c.round_id
        AND v.case_id=c.id AND v.reviewer_id=c.selected
      WHERE c.tenant_id=$1 AND c.decision='approved' AND v.verdict='rated'
-       AND ($2 OR c.source<>'bot')
+       AND ($2 OR c.source='comparisons')
      ORDER BY c.source,c.source_id,c.id DESC) approved
      ORDER BY approved.id DESC LIMIT 500)
     UNION ALL
@@ -56,7 +56,14 @@ async function evidence(t: Tenant) {
        AND NOT EXISTS (SELECT 1 FROM review_cases c WHERE c.tenant_id=$1
          AND c.source=CASE WHEN f.message_id IS NULL THEN 'comparisons' ELSE 'bot' END
          AND c.source_id=coalesce(f.message_id,f.id))
-     ORDER BY f.reviewed_at DESC,f.id DESC LIMIT 500)`, [t.id, t.settings.review_replies === true]);
+     ORDER BY f.reviewed_at DESC,f.id DESC LIMIT 500)
+    UNION ALL
+    (SELECT 'draft',(SELECT string_agg(m.content, E'\n' ORDER BY m.id) FROM messages m
+         WHERE m.tenant_id=$1 AND m.conversation_id=d.conversation_id AND m.id=ANY(d.reply_to_ids)),d.ratings,
+       ARRAY(SELECT candidate->>'text' FROM jsonb_array_elements(d.candidates) candidate)
+     FROM reply_drafts d WHERE d.tenant_id=$1 AND d.ratings IS NOT NULL AND $2
+       AND NOT EXISTS (SELECT 1 FROM review_cases c WHERE c.tenant_id=$1 AND c.source='drafts' AND c.source_id=d.id)
+     ORDER BY d.reviewed_at DESC,d.id DESC LIMIT 500)`, [t.id, t.settings.review_replies === true]);
 
   let needsRewrite = 0;
   const examples = rows.flatMap(({ source, question, ratings, replies }) => {
@@ -65,7 +72,7 @@ async function evidence(t: Tenant) {
     const preferred = replies?.[ratings.findIndex(r => r.rating === "good")];
     const q = reusable(question ?? ""), answer = reusable(rewrite ?? preferred ?? "");
     if (source === "bot" && !answer) needsRewrite++;
-    return q || answer ? [{ source, question: q, answer }] : [];
+    return q || answer ? [{ source: source === "draft" ? "bot" as const : source, question: q, answer }] : [];
   });
   return {examples,needsRewrite};
 }

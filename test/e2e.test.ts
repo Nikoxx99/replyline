@@ -25,6 +25,7 @@ import { countPlaintext, reencryptAll } from "../src/core/secret-store.js";
 import { handleEvent, createApp } from "../src/channels/webhook.js";
 
 import * as reviews from "../src/core/reviews.js";
+import { fieldsOf, review } from "./review.js";
 // ---------- fake server ----------
 type Call = { method: string; url: string; auth?: string; body: any };
 const calls: Call[] = [];
@@ -519,17 +520,18 @@ test("feedback keeps live bursts and blind comparisons private, editable and sep
   assert.doesNotMatch(page,/Newer text|1234567890|person@example/);
   const csrf = page.match(/name="csrf" value="([^"]+)"/)![1];
   const messageId = page.match(/name="id" value="(\d+)"/)![1];
-  const fields = { source:"bot", revision:"0", id:messageId, rating0:"corrected", correction0:"Friday works. Ask me at person@example.org." };
+  const fields = { source:"bot", revision:"0", id:messageId, ...fieldsOf(review([2],{ideal:"Friday works. Ask me at person@example.org."})) };
   assert.equal((await post(live,fields)).status,403);
-  assert.equal((await post(live,{...fields,csrf,correction0:" "})).status,422);
+  assert.equal((await post(live,{...fields,csrf,score0:""})).status,422);
   assert.equal((await post(live,{...fields,csrf,id:String(first)})).status,422);
   assert.equal((await post(live,{...fields,csrf})).status,302);
-  assert.equal((await post(live,{...fields,csrf,rating0:"bad"})).status,422);
+  assert.equal((await post(live,{...fields,csrf,ideal:""})).status,422);
   const [saved] = await exportFeedback(id,"bot");
-  assert.deepEqual(saved.preferences,[{chosen:"Friday works. Ask me at [email]",rejected:"Would the afternoon work? [number]"}]);
+  assert.deepEqual(saved.preferences,[{chosen:"Friday works. Ask me at [email]",rejected:"Would the afternoon work? [number]",basis:"rewrite",strength:3}]);
   assert.match(await get(live+"&view=reviewed"),/Ask me at \[email\]/);
-  assert.equal((await post(live,{...fields,csrf,rating0:"good",revision:"1"})).status,302);
-  assert.deepEqual((await exportFeedback(id,"bot"))[0].replies[0], {label:"Bot",text:"Would the afternoon work? [number]",rating:"good"});
+  assert.equal((await post(live,{...fields,csrf,...fieldsOf(review([5])),ideal:"",revision:"1"})).status,302);
+  const [{replies:[rescored]}] = await exportFeedback(id,"bot");
+  assert.deepEqual([rescored.text,rescored.rating,rescored.score,rescored.correction],["Would the afternoon work? [number]","good",5,undefined]);
   const candidates = [{label:"Model One",text:"What day and time would work better for you? I can check the schedule."},
     {label:"Model Two",text:"Your appointment has been moved to Monday morning."}];
   const data = { question:"Can I move my Friday appointment?", candidates };
@@ -542,24 +544,28 @@ test("feedback keeps live bursts and blind comparisons private, editable and sep
   const comparisonId = blind.match(/name="id" value="(\d+)"/)![1];
   const other = await createTenant({slug:slug+"-other",name:"Other"});
   try {
-    assert.equal((await feedbackPage(other.id,"comparisons",false,1)).total,0);
-    await assert.rejects(rateReply(other.id,"comparisons",comparisonId,0,[{rating:"good"},{rating:"bad"}]));
-    await assert.rejects(rateReply(other.id,"bot",messageId,0,[{rating:"good"}]));
+    assert.equal((await feedbackPage(other.id,"comparisons","pending",1)).total,0);
+    await assert.rejects(rateReply(other.id,"comparisons",comparisonId,0,review([5,1])));
+    await assert.rejects(rateReply(other.id,"bot",messageId,0,review([5])));
   } finally {
     await query("DELETE FROM tenants WHERE id=$1",[other.id]);
   }
-  const votes = {csrf,source:"comparisons",revision:"0",id:comparisonId,rating0:"good",rating1:"bad"};
-  assert.equal((await post(pair,{...votes,rating1:"maybe"})).status,422);
+  const votes = {csrf,source:"comparisons",revision:"0",id:comparisonId,...fieldsOf(review([5,1]))};
+  assert.equal((await post(pair,{...votes,score1:"maybe"})).status,422);
   assert.equal((await post(pair,votes)).status,302);
   assert.match(await get(pair),/All caught up/);
   assert.match(await get(pair+"&view=reviewed"),/Model One/);
-  const [review] = await exportFeedback(id,"comparisons");
-  assert.deepEqual(review.preferences,[{chosen:review.replies[0].text,rejected:review.replies[1].text}]);
-  assert.equal((await post(pair,{...votes,rating1:"good",revision:"1"})).status,302);
+  const [compared] = await exportFeedback(id,"comparisons");
+  assert.deepEqual(compared.preferences,[{chosen:compared.replies[0].text,rejected:compared.replies[1].text,basis:"preference",strength:3}]);
+  assert.equal((await post(pair,{...votes,...fieldsOf(review([5,5])),revision:"1"})).status,302);
   assert.deepEqual((await exportFeedback(id,"comparisons"))[0].preferences,[]);
   await customer("A question from before the upgrade");
   const legacy = await saveMessage(id,{conversationId,role:"bot",content:"Legacy reply"});
-  await rateReply(id,"bot",String(legacy),0,[{rating:"corrected",correction:"Better reply"}]);
+  // Saved before scores existed: it stays readable, keeps its rewrite and can be scored later.
+  await query("INSERT INTO reply_feedback(tenant_id,message_id,ratings,revision,reviewed_at) VALUES ($1,$2,$3,1,now())",
+    [id,legacy,JSON.stringify([{rating:"corrected",correction:"Better reply"}])]);
+  assert.equal((await feedbackPage(id,"bot","unscored",1)).size,1);
+  assert.match(await get(live+"&view=unscored"),/Earlier review: Rewrite[^]*name="ideal"[^>]*>Better reply</);
   const [older] = await exportFeedback(id,"bot");
   assert.equal(older.question,"A question from before the upgrade");
   assert.equal(older.previous,true);
@@ -589,7 +595,7 @@ test("review rounds limit access, keep votes independent and require an explicit
     const url = created.headers.get("location")!, round = url.split("=")[1];
     assert.ok(reviews.uuid(round));
     await importComparisons(t.id,[{question:"Do you have an opening?",candidates:[{text:"First",label:"Model One"},{text:"Second",label:"Model Two"}]}]);
-    const pair = (await feedbackPage(t.id,"comparisons",false,1)).item;
+    const pair = (await feedbackPage(t.id,"comparisons","pending",1)).item;
     const draft = {id:pair.id,question:"Can I reschedule?",replies:["Which day works best?","Already booked."]};
     const add = url+"&add=comparisons";
     assert.equal((await post(add,admin,{csrf,action:"add"})).status,422);
@@ -615,7 +621,7 @@ test("review rounds limit access, keep votes independent and require an explicit
     assert.match(page,/Can I reschedule/);
     assert.doesNotMatch(page,/FAQs|an opening|Model One|Model Two|Bot replies/);
     if (process.env.REVIEW_PREVIEW_FILE) writeFileSync(process.env.REVIEW_PREVIEW_FILE,page.replaceAll(reviewerCsrf,""));
-    const input = {csrf:reviewerCsrf,id,revision:"0",size:"2",verdict:"rated",rating0:"good",rating1:"bad",note:"private comment"};
+    const input = {csrf:reviewerCsrf,id,revision:"0",size:"2",verdict:"rated",...fieldsOf(review([5,1])),note:"private comment"};
     assert.equal((await post(portal,me,{...input,csrf})).status,403);
     assert.equal((await post(portal,me,input)).status,302);
     assert.equal((await post(portal,me,input)).status,422);
@@ -623,28 +629,29 @@ test("review rounds limit access, keep votes independent and require an explicit
     const second = await reviews.assignment(access,false,1);
     assert.equal(second.item.ratings,null);
     assert.equal(second.item.note,null);
-    const ratings = [{rating:"bad"},{rating:"good"}] as const;
+    const ratings = review([1,5],{reason:"private reason"});
     const elsewhere = await reviews.createRound(t.id,"Elsewhere");
     await reviews.addCases(t.id,elsewhere,"comparisons",[draft]);
     const other = (await reviews.results(t.id,elsewhere,1))[0];
-    await assert.rejects(reviews.vote(access,other.id,0,"rated",[...ratings],""));
-    await assert.rejects(reviews.vote(access,id,0,"unsafe",[...ratings],""));
-    await reviews.vote(access,id,0,"unsafe",[...ratings],"Unsupported guarantee");
+    await assert.rejects(reviews.vote(access,other.id,0,"rated",ratings,""));
+    await assert.rejects(reviews.vote(access,id,0,"unsafe",ratings,""));
+    await reviews.vote(access,id,0,"unsafe",ratings,"Unsupported guarantee");
     await assert.rejects(reviews.decide(t.id,round,id,2,reviewer),/safety flags/);
     assert.deepEqual(await reviews.approvedReviews(t.id,round),[]);
-    await reviews.vote(access,id,1,"unsure",[...ratings],"");
+    await reviews.vote(access,id,1,"unsure",ratings,"");
     assert.equal((await reviews.results(t.id,round,1,true)).length,1);
     await assert.rejects(reviews.decide(t.id,round,id,3,bob.id));
-    await reviews.vote(access,id,2,"rated",[...ratings],"");
+    await reviews.vote(access,id,2,"rated",ratings,"");
     assert.equal((await reviews.results(t.id,round,1,true)).length,1);
     await assert.rejects(reviews.decide(t.id,round,id,3,reviewer));
     await reviews.decide(t.id,round,id,4,reviewer);
-    await assert.rejects(reviews.vote(access,id,3,"rated",[...ratings],""));
+    await assert.rejects(reviews.vote(access,id,3,"rated",ratings,""));
     const data = await reviews.approvedReviews(t.id,round);
-    assert.deepEqual(data[0].preferences,[{chosen:draft.replies[0],rejected:draft.replies[1]}]);
-    assert.doesNotMatch(JSON.stringify(data),/Alex|Blair|private comment/);
+    assert.deepEqual(data[0].preferences,[{chosen:draft.replies[0],rejected:draft.replies[1],basis:"preference",strength:3}]);
+    assert.equal(data[0].replies[0].scores!.accuracy,5);
+    assert.doesNotMatch(JSON.stringify(data),/Alex|Blair|private/);
     assert.deepEqual(await reviews.approvedReviews(tenant.id,round),[]);
-    assert.equal((await feedbackPage(t.id,"comparisons",false,1)).size,1);
+    assert.equal((await feedbackPage(t.id,"comparisons","pending",1)).size,1);
     const next = await reviews.invite(t.id,round,"",reviewer);
     assert.equal((await app.request(portal,{headers:me})).status,401);
     assert.ok(await reviews.access(t.id,reviewer,next.token));

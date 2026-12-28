@@ -44,6 +44,8 @@ The HTTP API channel follows the same steps 5 to 9 inside the request, with a `C
 
 Messages the business starts (`core/outbound.ts`) take the same conversation lock. They are stored before they are sent, so a crash never repeats a reminder, and they are skipped while the customer is writing, while a person has the conversation, or when WhatsApp's 24-hour window is closed and there is no template. A reminder that starts a flow saves its session, so the reply continues it.
 
+While a tenant observes (`settings.observe`), the intake stores the message and its turn as usual, whoever has the conversation, and `core/drafts.ts` runs the turn instead of `core/turn.ts`. That module never receives a `Channel`. The Chatwoot client also refuses every write for such a tenant, and outbound messages are rejected. A turn keeps the mark in its context, so a message received while observing stays a draft even if the tenant goes live before it runs. A person's reply does not cancel the turn: unanswered messages are cut into groups wherever a person wrote, and each group reads only what came before it.
+
 In a pilot (`only_contacts`) the intake drops the events of every other contact before storing anything, and moves their new Pending conversations to Open.
 
 ## Tables
@@ -53,6 +55,8 @@ In a pilot (`only_contacts`) the intake drops the events of every other contact 
 - `chunks`: chunks with their vector and their text index in the tenant's language; rebuilt on edit or when the language changes.
 - `messages`: a copy of the conversations (customer, bot, agent), with `handled` to know what is still unanswered.
 - `examples`: opt-in human review queue, isolated from the knowledge base, prompts and configuration exports. [Collection, review and privacy](examples.md).
+- `reply_drafts`: replies written while observing, with the ids of the messages they read, their provenance and their review. They stay out of `messages`, so no later answer takes them as something the customer was told. `draft_prompts` keeps each exact system prompt once, by hash.
+- `reply_feedback` and `review_votes`: reviews of bot replies and comparisons, and of cases in a round. `ratings` holds one entry per reply and `assessment` what applies to the case (`core/rubric.ts`). Rows without `assessment` come from the earlier good, bad or rewrite reviews.
 - `learned_faqs`: what was learned, with status `pending`, `approved` or `rejected`.
 - `agent_tools`: each tenant's tools (URL, method, parameters, and headers encrypted in `headers_enc`).
 - `eval_cases` and `eval_runs`: test questions and the results of each run.

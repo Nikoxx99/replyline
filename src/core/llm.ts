@@ -44,11 +44,14 @@ async function chatModel(name = config.llmModel) {
   if (config.llmProvider === "openai") return (await loadOpenAI())(name);
   if (config.llmProvider === "anthropic") return (await loadAnthropic()).anthropic(name);
   if (config.llmProvider === "cloudflare") return (await loadCloudflare()).chat(name);
-  if (config.llmProvider === "fake") return (await loadFake()).createFakeModel();
+  if (config.llmProvider === "fake") return (await loadFake()).createFakeModel(name === config.llmModel ? undefined : name);
   throw new Error(`Unknown LLM_PROVIDER: ${config.llmProvider}`);
 }
 
-export const modelLabel = () => (config.llmProvider === "fake" ? "fake" : `${config.llmProvider}:${config.llmModel}`);
+export const modelLabel = (name = config.llmModel) =>
+  config.llmProvider === "fake" ? ["fake", name].filter(Boolean).join(":") : `${config.llmProvider}:${name}`;
+/** The effort is set for the answering model; another one keeps its own default. */
+const effortFor = (name?: string) => (name && name !== config.llmModel ? "" : undefined);
 
 /** The settings every answer shares: its size, its time limit and how much the model thinks. */
 function limits(effort = config.reasoningEffort) {
@@ -102,19 +105,18 @@ export const visibleText = (text: string) =>
 export async function complete(system: string, messages: ModelMessage[], name?: string): Promise<string> {
   await assertBudget();
   const [{ generateText }, model] = await Promise.all([loadAi(), chatModel(name)]);
-  // The effort is set for the answering model; another one keeps its own default.
-  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(name && name !== config.llmModel ? "" : undefined) });
+  const { text, totalUsage } = await generateText({ model, system, messages, ...limits(effortFor(name)) });
   await recordUsage("chat", { input: totalUsage.inputTokens, output: totalUsage.outputTokens });
   return visibleText(text);
 }
 
 /** Generates the agent's reply, letting it use tools for a few steps. */
-export async function respond(system: string, messages: ModelMessage[], tools: ToolSet = {}) {
+export async function respond(system: string, messages: ModelMessage[], tools: ToolSet = {}, name?: string) {
   const hasTools = Object.keys(tools).length > 0;
   await assertBudget();
-  const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel()]);
+  const [{ generateText, isStepCount }, model] = await Promise.all([loadAi(), chatModel(name)]);
   const result = await generateText({
-    model, system, messages, ...limits(),
+    model, system, messages, ...limits(effortFor(name)),
     ...(hasTools ? { tools, stopWhen: isStepCount(config.maxToolSteps) } : {}),
   });
   await recordUsage("chat", { input: result.totalUsage.inputTokens, output: result.totalUsage.outputTokens });

@@ -21,6 +21,10 @@ export type AnswerOptions = {
   run?: ToolRunner;
   /** Every claim of the tenant, also of tools left out of this step: saying they ran would be just as false. */
   claims?: ToolClaim[];
+  /** Another model of the same provider answers (a blind comparison). */
+  model?: string;
+  /** Receives the exact system prompt, for a caller that keeps it with the answer. */
+  onPrompt?: (system: string) => void;
 };
 type ToolClaim = { name: string; claim: string };
 
@@ -104,15 +108,16 @@ export const answer = (tenant: Tenant, history: ChatMessage[], question: string,
     };
     const [{ hits, whole }, { tools, live }] = await Promise.all([recall(tenant, current, lastUser), loadTools()]);
     const system = buildSystemPrompt(tenant, hits, tools.length > 0, opts.instructions, live);
+    opts.onPrompt?.(system);
     const messages: ChatMessage[] = [...recent, { role: "user", content: current }];
     const toolSet = toToolSet(tools, opts.tool, run);
-    let { text, tools: called, cutShort } = await respond(system, messages, toolSet);
+    let { text, tools: called, cutShort } = await respond(system, messages, toolSet, opts.model);
     // Some models write "I have registered it" instead of calling the tool. One chance to do it; if it insists, a person takes over.
     const claims = opts.claims ?? tools.flatMap((t) => (t.claim ? [{ name: t.name, claim: t.claim }] : []));
     let lie = parseHandoff(text) ? null : falseClaim(text, claims, called);
     if (lie) {
       const again = await respond(system, [...messages, { role: "assistant", content: text },
-        { role: "user", content: claimNote(lie.said, lie.tools.filter((n) => n in toolSet)) }], toolSet);
+        { role: "user", content: claimNote(lie.said, lie.tools.filter((n) => n in toolSet)) }], toolSet, opts.model);
       ({ text, cutShort } = again);
       called = [...called, ...again.tools];
       lie = parseHandoff(text) ? null : falseClaim(text, claims, called);

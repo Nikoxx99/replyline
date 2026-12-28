@@ -22,6 +22,7 @@ test("business names, locations, marked prices and general policies survive priv
   for (const text of ["Hola Juan.", "Patient Mary", "La cita cuesta $50.000, llama al 3001234567",
     "My name is John.", "Call 1234567", "See [email]"]) assert.equal(reusable(text), "");
 });
+import { review } from "./review.js";
 import { monthUsage } from "../src/core/budget.js";
 
 const tenants: string[] = [];
@@ -37,8 +38,8 @@ async function shop() {
 }
 async function comparison(t: Tenant, question = "When does shipping start?", correction = "Shipping starts on Monday.") {
   await importComparisons(t.id,[{question,candidates:[{label:"A",text:"Do not reuse me."},{label:"B",text:"Do not copy me."}]}]);
-  const [row] = await items(t.id,"comparisons",false,0,1);
-  await rateReply(t.id,"comparisons",row.id,0,[{rating:"corrected",correction},{rating:"bad"}]);
+  const [row] = await items(t.id,"comparisons","pending",0,1);
+  await rateReply(t.id,"comparisons",row.id,0,review([2,2],{ideal:correction}));
   return row;
 }
 const reviewed = {reviewed:true,include:"Monday"};
@@ -49,7 +50,7 @@ test("patterns group similar mistakes without reading conversations or copying i
   await comparison(t,"What time does shipping start?");
   await comparison(t,"Send me the schedule at private@example.org","Hi Mary, call 123456789.");
   const bot = await saveMessage(t.id,{conversationId:123,role:"bot",content:"Private bot reply."});
-  await rateReply(t.id,"bot",String(bot),0,[{rating:"corrected",correction:"Closed on weekends."}]);
+  await rateReply(t.id,"bot",String(bot),0,review([2],{ideal:"Closed on weekends."}));
   const groups = await learnPatterns(t);
   assert.equal(groups.length,1);
   assert.equal(groups[0].count,2);
@@ -61,7 +62,7 @@ test("patterns group similar mistakes without reading conversations or copying i
   assert.equal(botGroup.answer,"Closed on weekends.");
   await assert.rejects(propose(enabled,botGroup.id,{reviewed:true}),/general question/);
   const bad = await saveMessage(t.id,{conversationId:124,role:"bot",content:"Private second reply."});
-  await rateReply(t.id,"bot",String(bad),0,[{rating:"bad"}]);
+  await rateReply(t.id,"bot",String(bad),0,review([1]));
   const missing = (await learnPatterns(enabled)).find(g=>g.needsRewrite)!;
   assert.equal(missing.count,1);
   await assert.rejects(propose(enabled,missing.id,reviewed),/Feedback/);
@@ -81,7 +82,7 @@ test("only the explicitly selected specialist assessment can replace a review",a
   const r = await invite(t.id,round,"Private reviewer");
   const a = (await access(t.id,r.id,r.token))!;
   const [c] = await results(t.id,round,1);
-  await vote(a,c.id,0,"rated",[{rating:"corrected",correction:"Shipping starts on Tuesday."},{rating:"bad"}],"Private comment");
+  await vote(a,c.id,0,"rated",review([2,2],{ideal:"Shipping starts on Tuesday."}),"Private comment");
   assert.deepEqual(await learnPatterns(t),[]);
   const [changed] = await results(t.id,round,1);
   await decide(t.id,round,c.id,changed.revision,r.id);

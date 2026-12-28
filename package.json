@@ -1,6 +1,6 @@
 {
   "name": "replyline",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "description": "Test any HTTP chatbot in CI, build a support agent from your docs and improve it with reviewed replies. Self-hosted, with Chatwoot, WhatsApp, API tools and human handoff.",
   "author": "Nicolás Echeverry (https://nicodelatam.com)",
   "homepage": "https://nikoxx99.github.io/replyline/",
@@ -19,7 +19,7 @@
     "serve": "tsx src/cli/index.ts serve",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test --test-concurrency=1 \"test/*.test.ts\"",
-    "test:unit": "tsx --test test/unit.test.ts test/flows.test.ts test/check.test.ts test/studio.test.ts",
+    "test:unit": "tsx --test test/unit.test.ts test/rubric.test.ts test/flows.test.ts test/check.test.ts test/studio.test.ts",
     "bench": "tsx scripts/bench.ts",
     "smoke": "node scripts/smoke-bundle.mjs"
   },
