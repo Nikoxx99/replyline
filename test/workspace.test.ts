@@ -90,5 +90,27 @@ test("Inbox isolates conversations, masks previews, and hands HTTP chats to peop
     const stats = await tenantActivity(slug,"2000-01-01T00:00Z","2100-01-01T00:00Z");
     assert.equal(stats.conversations,2);
     assert.doesNotMatch(JSON.stringify(stats),new RegExp(t.id+"|customer|"+slug));
+    for (const ref of ["+12025550184","buyer@example.org"]) {
+      const c = await channelConversation(t.id,ref);
+      await logEvent(t.id,c.conversation_id,"answered",{});
+      const outcome = await app.request("/panel/"+slug+"/outcomes?conversation="+c.conversation_id,{headers});
+      for (const page of [await load(),await outcome.text()]) {
+        assert.ok(!page.includes(ref));
+        assert.ok(page.includes("· #"+Math.abs(c.conversation_id)));
+      }
+    }
+
+    // Pagination and handoffs filter across >25 conversations.
+    for (let i = 100; i < 128; i++) {
+      await logEvent(t.id, i, i % 10 === 0 ? "handoff" : "answered", { question: `Q${i}`, category: "asked_for_human" });
+    }
+    const page1 = await (await app.request(path + "?view=all&page=1", { headers })).text();
+    const page2 = await (await app.request(path + "?view=all&page=2", { headers })).text();
+    const handoffs = await (await app.request(path + "?view=handoffs&page=1", { headers })).text();
+    assert.match(page1, /Chatwoot #127/);
+    assert.match(page1, /page=2/);
+    assert.match(page2, /Chatwoot #100/);
+    assert.match(handoffs, /Chatwoot #120/);
+    assert.doesNotMatch(handoffs, /Chatwoot #127/);
   } finally { await query("DELETE FROM tenants WHERE id IN ($1,$2)", [t.id,other.id]); }
 });

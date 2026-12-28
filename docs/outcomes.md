@@ -16,6 +16,8 @@ Choose a reusable name without customer details. A goal code starts with a lower
 
 Open a conversation in **Inbox**, choose **Record outcome**, then select the goal. Enter the total human minutes for that goal and choose **Pending**, **Success** or **Failure**. For a failure, choose the closest reason. Saving updates the result for this conversation and goal. It never sends a message, changes the conversation's owner, closes the chat or trains the agent.
 
+Use an opaque conversation ID from your app. Inbox and Outcomes mask common phone numbers and email addresses and add a local chat number to distinguish masked references. Use the original ID when calling the API.
+
 ## Record from an app
 
 Send updates from your server with the tenant's API key. Use the positive JSON number for a Chatwoot conversation or the original JSON string from the HTTP messages API, even if the string contains only digits. The conversation must already have messages in this workspace.

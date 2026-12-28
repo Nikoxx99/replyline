@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { conversationLabel } from "../core/redact.js";
 import { html, htmlRes, redirect, type HtmlSafe, type HttpReq } from "../channels/http.js";
 import { appConversationRef, conversationOutcomes, OUTCOME_REASONS, OutcomeError, outcomeReport, recordOutcome, saveGoal } from "../core/outcomes.js";
 import type { Tenant } from "../core/tenants.js";
@@ -120,7 +121,7 @@ export async function outcomesPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
         ${csrf}<input type="hidden" name="goal" value="${current.goal}"><input type="hidden" name="id" value="${randomUUID()}">
         <div class="actions"><h2 class="result-title">${current.name}</h2>${active.length > 1 && html`<a class="switch-goal" href="#goals">Change goal</a>`}</div>
         <div class="entry"><div class="stack">
-        ${pinned ? html`<div class="actions">${conversation > 0 ? "Chatwoot conversation #" + conversation : html`App conversation <bdi>${appRef ?? "Unavailable"}</bdi>`} <a href="${path}?days=${days}&goal=${current.goal}#record">Change</a></div>` :
+        ${pinned ? html`<div class="actions">${conversation > 0 ? "Chatwoot conversation #" + conversation : html`App conversation <bdi>${appRef ? conversationLabel(appRef,conversation) : "Unavailable"}</bdi>`} <a href="${path}?days=${days}&goal=${current.goal}#record">Change</a></div>` :
           html`<div class="ref"><label>Channel<select name="channel">
             <option value="chatwoot">Chatwoot</option><option value="api" ${field("channel") === "api" && html`selected`}>App API</option></select></label>
             <label>Conversation ID<input type="text" name="ref" maxlength="200" required autocomplete="off" value="${retry ? field("ref") : ""}"></label></div>`}

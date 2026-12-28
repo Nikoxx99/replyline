@@ -8,7 +8,7 @@ import { handleApiMessage } from "../src/channels/api.js";
 import { closeDb, migrate, query } from "../src/core/db.js";
 import { applyConfig, exportConfig, planConfig } from "../src/core/config-io.js";
 import { createTenant, rotateApiKey, rotatePanelToken, type Tenant } from "../src/core/tenants.js";
-import { listGoals, outcomeFailures, outcomeReport, recordOutcome, saveGoal } from "../src/core/outcomes.js";
+import { conversationOutcomes, listGoals, outcomeFailures, outcomeReport, recordOutcome, saveGoal } from "../src/core/outcomes.js";
 
 const app = createApp();
 const slug = `outcomes-${Date.now()}`;
@@ -91,7 +91,12 @@ test("group failures across channels, keep app IDs distinct and exclude pending 
   await recordOutcome(shop.id, corrected);
   const [failure] = await outcomeFailures(shop.id);
   assert.equal(failure.count, 1);
-  assert.ok(failure.conversation_id < 0);
+  assert.equal("conversation_id" in failure, false);
+  const { rows: [apiConv] } = await query<{ conversation_id: number }>(
+    "SELECT conversation_id FROM channel_conversations WHERE tenant_id=$1 AND channel='api' AND external_id='42'", [shop.id]);
+  assert.ok(apiConv.conversation_id < 0);
+  assert.equal((await conversationOutcomes(shop.id, apiConv.conversation_id))[0].status, "failure");
+  assert.equal((await conversationOutcomes(shop.id, 43))[0].status, "success");
   await query("UPDATE outcomes SET updated_at=now()-interval '40 days' WHERE tenant_id=$1 AND conversation_id=43", [shop.id]);
   await recordOutcome(shop.id, { ...corrected, id: "unchanged" });
   assert.equal((await outcomeReport(shop.id)).goals[0].success, 1);
@@ -132,7 +137,8 @@ test("CLI defines a second goal and records a zero-minute result without inflati
 test("panel uses CSRF and private responses, preselects Inbox conversations and links only categories to Learn", async () => {
   const token = await rotatePanelToken(slug);
   const headers = { cookie: `rl_panel=${token}` };
-  const [sample] = await outcomeFailures(shop.id);
+  const { rows: [sample] } = await query<{ conversation_id: number }>(
+    "SELECT conversation_id FROM channel_conversations WHERE tenant_id=$1 AND channel='api' AND external_id='42'", [shop.id]);
   const url = `/panel/${slug}/outcomes?conversation=${sample.conversation_id}&goal=paid&days=90`;
   assert.equal((await app.request(url)).status, 401);
   const page = await app.request(url, { headers });

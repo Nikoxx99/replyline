@@ -96,13 +96,13 @@ export async function recordOutcome(tenantId: string, input: unknown, source: "p
   });
 }
 
-type FailureGroup = { goal: string; name: string; reason: string; count: number; conversation_id: number; last: Date };
+type FailureGroup = { goal: string; name: string; reason: string; count: number; last: Date };
 
 function checkPeriod(days: number) {
   if (!Number.isInteger(days) || days < 1 || days > 3650) throw new OutcomeError("Choose a period of 1 to 3,650 days.");
 }
 
-/** Learn gets a single tenant-local example per group. Public reports omit the conversation. */
+/** Aggregated failure reasons per goal for the selected period, without conversation IDs. */
 export async function outcomeFailures(tenantId: string, days = 30, limit = 20): Promise<FailureGroup[]> {
   checkPeriod(days);
   return (await query<FailureGroup>(
@@ -111,11 +111,7 @@ export async function outcomeFailures(tenantId: string, days = 30, limit = 20): 
        WHERE tenant_id=$1 AND status='failure' AND updated_at >= now() - make_interval(days => $2)
        GROUP BY goal,reason ORDER BY count DESC,last DESC,goal,reason LIMIT $3
      )
-     SELECT f.*,g.name,(
-       SELECT conversation_id FROM outcomes
-       WHERE tenant_id=$1 AND status='failure' AND goal=f.goal AND reason=f.reason AND updated_at=f.last
-       ORDER BY conversation_id DESC LIMIT 1
-     ) AS conversation_id
+     SELECT f.*,g.name
      FROM groups f JOIN outcome_goals g ON g.tenant_id=$1 AND g.goal=f.goal
      ORDER BY f.count DESC,f.last DESC,f.goal,f.reason`, [tenantId, days, limit],
   )).rows;
@@ -135,25 +131,50 @@ export async function conversationOutcomes(tenantId: string, conversation: numbe
   )).rows;
 }
 
+type ReportRow = Goal & { status: OutcomeInput["status"] | null; reason: string | null; cnt: number | null; mins: number | null; last: Date | null };
+
 export async function outcomeReport(tenantId: string, days = 30) {
   checkPeriod(days);
-  const [goals, failures] = await Promise.all([
-    query<Goal & Counts>(
-      `SELECT g.goal,g.name,g.active,count(*) FILTER (WHERE status='pending')::int AS pending,
-         count(*) FILTER (WHERE status='success')::int AS success,count(*) FILTER (WHERE status='failure')::int AS failure,
-         coalesce(sum(human_minutes),0)::float8 AS human_minutes
-       FROM outcome_goals g LEFT JOIN outcomes o ON o.tenant_id=g.tenant_id AND o.goal=g.goal
-         AND o.updated_at >= now() - make_interval(days => $2)
-       WHERE g.tenant_id=$1 GROUP BY g.tenant_id,g.goal ORDER BY g.active DESC,g.name,g.goal`, [tenantId, days]),
-    outcomeFailures(tenantId, days),
-  ]);
+  const { rows } = await query<ReportRow>(
+    `SELECT g.goal,g.name,g.active,s.status,s.reason,s.cnt,s.mins,s.last
+     FROM outcome_goals g
+     LEFT JOIN (
+       SELECT goal,status,reason,count(*)::int AS cnt,coalesce(sum(human_minutes),0)::float8 AS mins,max(updated_at) AS last
+       FROM outcomes
+       WHERE tenant_id=$1 AND updated_at >= now() - make_interval(days => $2)
+       GROUP BY goal,status,reason
+     ) s ON s.goal=g.goal
+     WHERE g.tenant_id=$1
+     ORDER BY g.active DESC,g.name,g.goal`, [tenantId, days]);
+
+  const byGoal = new Map<string, Goal & Counts>();
+  const failures: FailureGroup[] = [];
+  for (const r of rows) {
+    let g = byGoal.get(r.goal);
+    if (!g) {
+      g = { goal: r.goal, name: r.name, active: r.active, pending: 0, success: 0, failure: 0, human_minutes: 0 };
+      byGoal.set(r.goal, g);
+    }
+    if (r.status === "pending") g.pending += r.cnt ?? 0;
+    else if (r.status === "success") g.success += r.cnt ?? 0;
+    else if (r.status === "failure") {
+      const count = r.cnt ?? 0;
+      g.failure += count;
+      if (r.reason && r.last) failures.push({ goal: r.goal, name: r.name, reason: r.reason, count, last: r.last });
+    }
+    if (r.mins) g.human_minutes += r.mins;
+  }
+  failures.sort((a, b) =>
+    b.count - a.count || b.last.getTime() - a.last.getTime() ||
+    (a.goal < b.goal ? -1 : a.goal > b.goal ? 1 : a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0));
+
   return {
     days,
-    goals: goals.rows.map((g) => ({
+    goals: [...byGoal.values()].map((g) => ({
       ...g,
       close_rate: g.success + g.failure ? g.success / (g.success + g.failure) : null,
       closes_per_human_hour: g.human_minutes ? 60 * g.success / g.human_minutes : null,
     })),
-    failures: failures.map(({ goal, name, reason, count, last }) => ({ goal, name, reason, count, last })),
+    failures: failures.slice(0, 20),
   };
 }
