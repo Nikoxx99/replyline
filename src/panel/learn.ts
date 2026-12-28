@@ -145,13 +145,13 @@ export async function learnPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
       } else {
         content = html`${!groups.length && html`<div class="empty">No patterns yet. <a href="${path.slice(0,-5)}feedback">Review replies</a> or <a href="${path.slice(0,-5)}outcomes">record a missed goal</a>.</div>`}
           ${groups.slice(offset,offset+20).map(g=>{
-            const href = g.proposal ? `${path}?id=${g.proposal.id}` : g.needsRewrite
+            const href = g.needsRewrite
               ? path.slice(0,-5)+"feedback?source=bot&view=reviewed" : `${path}?pattern=${g.id}${g.days ? "&days="+g.days : ""}`;
             return html`<div class="entry"><div class="subject">
             <a dir="auto" href="${href}">${g.title}</a>
             ${g.question && g.answer && html`<p class="context" dir="auto">${g.answer}</p>`}
             <div class="context">${context(g)}</div></div>
-            ${g.proposal ? html`<a href="${href}">${badge(g.proposal.status)}</a>` :
+            ${g.proposal ? html`<a href="${path}?id=${g.proposal.id}">${badge(g.proposal.status)}</a>` :
               html`<a class="btn" href="${href}">${g.needsRewrite ? html`${icon("edit")}Review` : html`${icon("plus")}Propose`}</a>`}</div>`;
           })}
           ${pager(groups.length>offset+20)}`;

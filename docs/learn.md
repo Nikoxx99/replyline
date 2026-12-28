@@ -2,6 +2,8 @@
 
 Open **Learn** in the private panel. **Patterns** groups similar mistakes by words they share and lists missed goals by reason. Open **Propose** to inspect up to five similar cases. The count is the number of cases in the group. Similar wording can hide different problems, so check the examples before choosing one answer.
 
+Patterns with a proposal show its latest status. Select the status to open the proposal or the pattern title to review the cases and suggest a different correction. The count includes cases your team has reviewed.
+
 1. Use a general test question. Edit the suggested answer so it works for any customer. For a missed goal, supply both fields. A cancellation or a missed appointment alone cannot tell you what the agent should have said.
 2. Choose a short **Required phrase** that carries the important fact, such as `Monday`. By default Learn suggests the first sentence, up to 160 characters. Check permission, accuracy and privacy before saving the draft.
 3. Select **Run check**. Read the test reply. If the agent hands off, misses the phrase or gives an incomplete reply, edit the draft and run the check again. Editing clears the previous result. **Reject** closes a proposal without changing the agent.
