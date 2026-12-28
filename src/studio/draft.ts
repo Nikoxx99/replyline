@@ -102,9 +102,11 @@ export function compileDraft(input: unknown, tools: Tools) {
       { question: "Can I speak to a human?", expect: "handoff" },
     ],
   });
-  const open = { user: "menu", expect: { contains: literal(welcome) } };
+  const open = { user: "menu", expect: { contains: literal(welcome), handoff: false, tools: [] } };
   const scenarios = [...featured, { title: human, text: handoff }].map((a, i) => ({
-    name: `${i + 1}. ${a.title}`, turns: [open, { user: String(i + 1), expect: { contains: short(literal(a.text), 120) } }],
+    name: `${i + 1}. ${a.title}`, turns: [open, { user: String(i + 1), expect: {
+      contains: short(literal(a.text), 120), handoff: i === featured.length, tools: [],
+    } }],
   }));
   return { draft, config, scenarios, flow, index: answers.map(a => ({ title: words(a.title), body: words(a.text) })) };
 }

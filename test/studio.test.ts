@@ -23,6 +23,9 @@ test("Studio compiles a real menu, knowledge and test cases without a DB or mode
   assert.equal(config.tenant.slug, "harbor-cycles-studio");
   assert.equal(config.knowledge?.length, 5);
   assert.equal(config.evals.length, 6);
+  assert.equal(studio.scenarios.at(-1)!.turns[1].expect.handoff, true);
+  assert.ok(studio.scenarios.slice(0, -1).every(s => s.turns.every(t => t.expect.handoff === false)));
+  assert.ok(studio.scenarios.every(s => s.turns.every(t => t.expect.tools.length === 0)));
   assert.deepEqual(checkFlow(config.flows[0].definition, { tools: [] }).errors, []);
   assert.equal(config.tools[0].active, false);
   assert.equal(config.tools[0].name, "get_rental");
