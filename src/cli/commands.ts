@@ -201,12 +201,13 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(Boolean(v.json), { name: t.name, slug: t.slug, webhook }, () => console.log(`Tenant "${t.name}" created (${t.slug}).\nWebhook: ${webhook}`));
   },
   "tenant edit": async ({ args }) => {
-    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns whole-knowledge review-replies");
+    const { v, p } = parse(args, "n:name chatwoot-url account bot-token instructions language burst-seconds quick-reply-seconds handoff-message takeover-note handoff-team handoff-labels handoff-priority inboxes only-contacts skip-labels no-human-takeover? human-takeover? max-bot-turns whole-knowledge review-replies observe observe-model");
     const slug = need(p, 0, "slug"), burst = numOpt(v["burst-seconds"]), quick = v["quick-reply-seconds"] === "none" ? null : numOpt(v["quick-reply-seconds"]);
     if (burst !== undefined && !(burst >= 0 && burst <= 60)) throw new Error("--burst-seconds goes from 0 to 60.");
     if (typeof quick === "number" && !(quick >= 0 && quick <= 60)) throw new Error("--quick-reply-seconds goes from 0 to 60, or none.");
     const review = v["review-replies"];
     if (review !== undefined && review !== "on" && review !== "off") throw new Error("--review-replies takes on or off.");
+    if (v.observe !== undefined && v.observe !== "on" && v.observe !== "off") throw new Error("--observe takes on or off.");
     const whole = v["whole-knowledge"] === "default" ? null : numOpt(v["whole-knowledge"]);
     if (typeof whole === "number" && !(whole >= 0)) throw new Error("--whole-knowledge takes a size in bytes, 0 to always search, or default.");
     if (v["handoff-priority"] && !["urgent", "high", "medium", "low", "none"].includes(v["handoff-priority"])) throw new Error("--handoff-priority: urgent, high, medium, low or none.");
@@ -229,7 +230,9 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
       only_contacts: phones(v["only-contacts"]),
       max_bot_turns: numOpt(v["max-bot-turns"]), human_takeover: v["no-human-takeover"] ? false : v["human-takeover"] ? null : undefined,
       whole_knowledge_bytes: whole,
-      review_replies: review === undefined ? undefined : review === "on" ? true : null,
+      // Drafts are read in Feedback, so observing opens it unless told otherwise.
+      review_replies: review === undefined ? (v.observe === "on" ? true : undefined) : review === "on" ? true : null,
+      observe: v.observe === undefined ? undefined : v.observe === "on" ? true : null, observe_model: clr(v["observe-model"]),
     };
     if (Object.values(settings).some((x) => x !== undefined)) t = await updateSettings(slug, settings);
     if (v.language) t = await setSearchLanguage(slug, v.language);
@@ -455,13 +458,13 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     print(v.json, r, () => console.log(`${r.new} new, ${r.duplicates} duplicates, ${r.queued} queued.`));
   },
   "feedback export": async ({ args, tenant }) => {
-    const { v, p } = parse(args, "o:out round");
-    const source = need(p, 0, "bot|comparisons|approved");
-    if (source !== "bot" && source !== "comparisons" && source !== "approved") throw new Error("Choose bot, comparisons or approved.");
+    const { v, p } = parse(args, "o:out round prompts?");
+    const source = need(p, 0, "drafts|bot|comparisons|approved");
+    if (source !== "drafts" && source !== "bot" && source !== "comparisons" && source !== "approved") throw new Error("Choose drafts, bot, comparisons or approved.");
     if (!v.out) throw new Error("Choose a new private file with -o <file>.");
     const t = await tenant();
-    if (source === "bot" && t.settings.review_replies !== true) throw new Error("Enable bot reply review for this tenant first.");
-    const rows = source === "approved" ? await approvedReviews(t.id,v.round ?? "") : await exportFeedback(t.id, source);
+    if ((source === "bot" || source === "drafts") && t.settings.review_replies !== true) throw new Error("Enable bot reply review for this tenant first.");
+    const rows = source === "approved" ? await approvedReviews(t.id,v.round ?? "") : await exportFeedback(t.id, source, { prompts: v.prompts });
     writeFileSync(v.out, JSON.stringify(rows, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     print(v.json, { reviews: rows.length }, () => console.log(`${rows.length} reviews written. Check permission and remove personal data before reuse.`));
   },
@@ -579,14 +582,28 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
   },
   // ---------------- Chatwoot ----------------
   "chatwoot connect": async ({ args }) => {
-    const { v, p } = parse(args, "url account inboxes base-url name status-webhook? allow-local?", ["url"]);
+    const { v, p } = parse(args, "url account inboxes base-url name status-webhook? observe? allow-local?", ["url"]);
     const slug = need(p, 0, "slug"), account = Number(v.account), botName = v.name ?? "Replyline";
     if (!Number.isSafeInteger(account) || account < 1) throw new Error("Pass --account <id>. Find the number in your Chatwoot URL after /app/accounts/<id>.");
     const url = serverUrl(v.url, "--url");
     const b = await checkPublicUrl(baseUrl(v["base-url"]), Boolean(v["allow-local"]));
     const t = await getTenant(slug), admin = new ChatwootAdmin(url, account, await adminToken());
     const hook = `${b}/webhooks/chatwoot/${t.slug}?secret=${t.webhook_secret}`;
+    // A bot on the inbox would start its conversations as Pending. Observing only listens through an account webhook.
+    if (v.observe && t.chatwoot_bot_token) throw new Error(`"${slug}" already answers in Chatwoot. Create another tenant to observe.`);
     const { inboxes, wanted, all } = await chooseInboxes(admin, v.inboxes, Boolean(v.json));
+    if (v.observe) {
+      // Settings first: no event may arrive before Replyline knows that it only observes and which inboxes to read.
+      await updateTenant(slug, { chatwoot_url: url, chatwoot_account_id: account });
+      await updateSettings(slug, { observe: true, review_replies: true, inboxes: all ? null : wanted });
+      const ex = (await admin.webhooks()).find((w) => w.url.startsWith(`${b}/webhooks/chatwoot/${t.slug}?`)), events = ["message_created"];
+      const saved = ex ? await admin.updateWebhook(ex.id, hook, events) : await admin.createWebhook(hook, events);
+      const secret = saved?.payload?.webhook?.secret ?? saved?.secret ?? null;
+      await updateTenant(slug, { chatwoot_hmac_secret: secret });
+      const names = wanted.map((id) => inboxes.find((i) => i.id === id)!).map((i) => ({ id: i.id, name: i.name, channel: i.channel_type }));
+      return print(Boolean(v.json), { observing: true, inboxes: names, signed_webhooks: Boolean(secret), webhook: ex ? "updated" : "created" }, () =>
+        console.log(`Observing ${names.map((i) => i.name).join(", ")}. Each customer message gets a draft in Feedback. Replyline sends nothing.`));
+    }
     const bots = await admin.agentBots();
     let bot: any = bots.find((x) => x.outgoing_url?.startsWith(`${b}/webhooks/chatwoot/${t.slug}?`)) ?? bots.find((x) => x.name === botName && x.outgoing_url?.includes(`/webhooks/chatwoot/${t.slug}`));
     bot = bot ? await admin.updateAgentBot(bot.id, { outgoing_url: hook, name: botName }) : await admin.createAgentBot(botName, "Replyline: AI agent and menu flows", hook);
@@ -645,7 +662,9 @@ const COMMANDS: Record<string, (c: Ctx) => Promise<void>> = {
     });
   },
   chat: async ({ args, tenant }) => {
-    const { v } = parse(args, "say* conversation"), t = await tenant(), conv = v.conversation ?? `cli-${Date.now()}`, results: unknown[] = [];
+    const { v } = parse(args, "say* conversation"), t = await tenant();
+    if (t.settings.observe === true) throw new Error("This tenant only observes. Try a message with: replyline ask \"<text>\"");
+    const conv = v.conversation ?? `cli-${Date.now()}`, results: unknown[] = [];
     const send = async (text: string) => {
       const r = await handleApiMessage(t, { conversation_id: conv, message: { text }, buttons: false });
       results.push({ say: text, ...r });

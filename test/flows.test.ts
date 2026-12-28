@@ -66,6 +66,8 @@ test("a model's inner channels never reach the customer", () => {
   assert.equal(visibleText("<think>hmm</think>\nHello"), "Hello");
   assert.equal(visibleText("Hello <|tool_call>call:x{}<tool_call|>"), "Hello");
   assert.equal(visibleText("<|channel>thought\nI never close"), "");
+  assert.equal(visibleText("thought\n\nHello"), "Hello");
+  assert.equal(visibleText("thought about it: yes"), "thought about it: yes");
 });
 
 test("extracts typed values from free text", () => {

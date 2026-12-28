@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { html, htmlRes, textRes, cookieHeader, redirect, type HttpReq, type HtmlSafe } from "../channels/http.js";
 import { getTenant, type Tenant } from "../core/tenants.js";
 import { ExampleError } from "../core/examples.js";
-import { items, type Rating } from "../core/feedback.js";
+import { hasDrafts, items } from "../core/feedback.js";
+import { toInput } from "../core/rubric.js";
 import * as reviews from "../core/reviews.js";
 import { fmtDate, icon, page } from "./layout.js";
-import { replyCards } from "./feedback.js";
+import { keyboardHint, readReview, reviewSummary, scoringCss, scoringForm } from "./scoring.js";
 
 const headers = { "cache-control":"private, no-store", "referrer-policy":"same-origin", "x-frame-options":"DENY",
   "content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" };
@@ -13,7 +14,6 @@ const pageNumber = (req: HttpReq) => Math.min(1000000,Math.max(1,Math.floor(Numb
 const buttons = (url: string, n: number, more: boolean) => html`<div class="bar">
   ${n>1 && html`<a class="btn" href="${url}&page=${n-1}">Previous</a>`}
   ${more && html`<a class="btn" href="${url}&page=${n+1}">Next page</a>`}</div>`;
-const summary = (ratings: Rating[]) => ratings.map((r,i)=>html`<p>${ratings.length===2 ? (i?"B · ":"A · "):""}${r.rating==="corrected" ? "Rewrite" : r.rating==="good" ? "Good" : "Bad"}${r.correction && html`<br>${r.correction}`}</p>`);
 
 export async function roundsPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?: URLSearchParams) {
   const path = `/panel/${t.slug}/feedback/rounds`;
@@ -24,8 +24,8 @@ export async function roundsPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?
   if (round && !r) return textRes("Round not found",404);
   const url = path+"?round="+round;
   const add = req.query.get("add");
-  if (add!==null && add!=="bot" && add!=="comparisons") return textRes("Source unavailable",403);
-  if (add && (!round || (add==="bot" && t.settings.review_replies!==true)))
+  if (add!==null && add!=="drafts" && add!=="bot" && add!=="comparisons") return textRes("Source unavailable",403);
+  if (add && (!round || (add!=="comparisons" && t.settings.review_replies!==true)))
     return textRes("Source unavailable",403);
   const attention = req.query.get("filter")==="attention";
   const filtered = url+(attention?"&filter=attention":"");
@@ -86,15 +86,15 @@ export async function roundsPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?
 
   const heading = html`<div class="bar"><a href="${path}">← Review rounds</a></div>
     <div class="bar"><h1 class="grow">${r.name}</h1>
-      ${!add && !team && html`${t.settings.review_replies===true && html`<a class="btn" href="${url}&add=bot">${icon("plus")} Bot replies</a>`}
+      ${!add && !team && html`${t.settings.review_replies===true && html`${await hasDrafts(t.id) && html`<a class="btn" href="${url}&add=drafts">${icon("plus")} Drafts</a>`}<a class="btn" href="${url}&add=bot">${icon("plus")} Bot replies</a>`}
         <a class="btn primary" href="${url}&add=comparisons">${icon("plus")} Comparisons</a>`}</div>
     <div class="bar"><div class="example-tabs">
       <a href="${url}" class="${!team&&!add?"active":""}">Cases <b>${r.total}</b></a>
       <a href="${url}&view=team" class="${team?"active":""}">Reviewers <b>${r.people}</b></a>
     </div><div class="grow"></div><span class="muted">${r.closed} of ${r.total} closed</span></div>`;
   if (add) {
-    const rows = await items(t.id,add,add==="bot"?true:null,(n-1)*20,21);
-    return render(html`${heading}<h2>${add==="bot"?"Reviewed bot replies":"Comparisons"}</h2>
+    const rows = await items(t.id,add,add==="bot"?"reviewed":null,(n-1)*20,21);
+    return render(html`${heading}<h2>${add==="bot"?"Reviewed bot replies":add==="drafts"?"Drafts":"Comparisons"}</h2>
       <p>Select cases and edit the copies below. Remove names, private details and any details that could identify a customer. Reviewers will see only the saved text.</p>
       ${!rows.length ? html`<div class="empty">No cases available on this page.</div>` : html`<form method="post">
       ${csrf}<input type="hidden" name="action" value="add">
@@ -132,14 +132,13 @@ export async function roundsPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?
     ${!r.total && html`<div class="empty">Add cases, then open <a href="${url}&view=team">Reviewers</a> to create private links.</div>`}
     ${cases.slice(0,20).map(c=>{
       const unsafe = c.votes.some(v=>v.verdict==="unsafe");
-      const split = new Set(c.votes.filter(v=>v.verdict==="rated").map(v=>JSON.stringify(v.ratings))).size>1;
       return html`<details class="example"><summary>${c.question}
-        <span class="badge ${c.decision==="approved"?"ok":unsafe?"bad":"warn"}">${c.decision || (unsafe?"Safety flag":split?"Disagreement":c.votes.some(v=>v.verdict==="unsure")?"Not sure":c.votes.length?"Review votes":"Waiting")} · ${c.votes.length}</span></summary>
+        <span class="badge ${c.decision==="approved"?"ok":unsafe?"bad":"warn"}">${c.decision || (unsafe?"Safety flag":c.split?"Disagreement":c.votes.some(v=>v.verdict==="unsure")?"Not sure":c.votes.length?"Review votes":"Waiting")} · ${c.votes.length}</span></summary>
         ${c.replies.map((text,i)=>html`<p class="reply"><strong>Reply ${c.replies.length===2?(i?"B":"A"):""}</strong><br>${text}</p>`)}
         <form method="post">${csrf}<input type="hidden" name="action" value="decide"><input type="hidden" name="id" value="${c.id}">
         <input type="hidden" name="revision" value="${c.revision}">
         ${c.votes.map(v=>html`<div class="vote"><strong>${v.name}</strong>
-          ${v.verdict==="rated"?summary(v.ratings):html`<p>${v.verdict==="unsafe"?"Safety concern":"Not sure"}</p>`}
+          ${v.verdict==="rated"?reviewSummary(v.ratings,v.assessment):html`<p>${v.verdict==="unsafe"?"Safety concern":"Not sure"}</p>`}
           ${v.note && html`<p>${v.note}</p>`}${c.selected===v.reviewer_id && html`<span class="badge ok">Selected</span>`}
           ${!c.decision && !unsafe && v.verdict==="rated" && html`<button class="btn" name="selected" value="${v.reviewer_id}">${icon("check")} Approve review</button>`}</div>`)}
         ${!c.decision && html`<div class="vote bar"><span class="grow muted">${unsafe?"Safety flags block approval.":"Approval includes the selected review in the export."} Closing is final and stops further votes.</span>
@@ -176,14 +175,14 @@ export async function reviewPortal(req: HttpReq, slug: string, id: string) {
   const done = req.query.get("view")==="reviewed";
   const n = pageNumber(req);
   const url = (p: number, history=done)=>`${path}?view=${history?"reviewed":"pending"}&page=${p}`;
-  const input = (i: number): Rating=>({rating:form?.get("rating"+i) as Rating["rating"],correction:form?.get("correction"+i)??""});
+  const input = form && readReview(form,form.get("size")==="2"?2:1);
   let error = "";
-  if (form) {
+  if (form && input) {
     if (form.get("csrf")!==csrf) return textRes("Reload this page.",403);
     if (form.has("logout")) return redirect(path,{...headers,"set-cookie":cookie(0)});
     try {
       await reviews.vote(a,form.get("id")??"",Number(form.get("revision")??-1),form.get("verdict")??"",
-        form.get("size")==="2"?[input(0),input(1)]:[input(0)],form.get("note")??"");
+        input,form.get("note")??"");
       return redirect(url(n)+"&saved=1",headers);
     } catch(e) {
       if (!(e instanceof ExampleError)) throw e;
@@ -205,19 +204,19 @@ export async function reviewPortal(req: HttpReq, slug: string, id: string) {
         <input type="hidden" name="id" value="${item.id}"><input type="hidden" name="revision" value="${item.revision}">
         <input type="hidden" name="size" value="${item.replies.length}">
         ${item.decision ? html`<div class="example">${item.replies.map(text=>html`<p class="reply">${text}</p>`)}
-          ${summary(item.ratings)}<p>${item.note}</p><p>Review closed · ${item.verdict}</p></div>` : html`
-          ${replyCards(item.replies.map(text=>({text})),retry?item.replies.map((_,i)=>input(i)):item.ratings,false,true)}
+          ${reviewSummary(item.ratings,item.assessment)}<p>${item.note}</p><p>Review closed · ${item.verdict}</p></div>` : html`
+          ${scoringForm(item.replies.map(text=>({text})),retry?input!:toInput(item.ratings,item.assessment,item.replies.length),{optional:true})}
           <label class="review-note">Note for the organizer<textarea name="note" dir="auto" rows="2" maxlength="2000"
             placeholder="Explain a concern or your reasoning. Leave out personal details.">${retry?form?.get("note"):item.note}</textarea></label>
           ${item.verdict && item.verdict!=="rated" && html`<p>Saved as ${item.verdict==="unsafe"?"a safety flag":"not sure"}.</p>`}
           <div class="bar"><button class="btn primary" name="verdict" value="rated">${icon("check")} ${done?"Update ratings":"Save ratings"}</button>
             <button class="btn" name="verdict" value="unsure">Not sure</button>
-            <button class="btn danger" name="verdict" value="unsafe">${icon("alert")} Flag risk</button></div>
+            <button class="btn danger" name="verdict" value="unsafe">${icon("alert")} Flag risk</button>${keyboardHint}</div>
           <p class="muted feedback-note">Not sure and Flag risk save the note without ratings. A risk flag blocks approval. Saving never contacts customers.</p>`}
         <div class="feedback-pager">${position>1 && html`<a class="btn" href="${url(position-1)}">Previous</a>`}
           <span class="muted">${position} / ${count}</span>
           ${position<count && html`<a class="btn" href="${url(position+1)}">${done?"Next":"Skip"}</a>`}</div>
       </form>`}</div>`;
-  return htmlRes(page({title:"Review",slug,tenantName:t.name,tab:"review",body,
+  return htmlRes(page({title:"Review",slug,tenantName:t.name,tab:"review",body,css:scoringCss,
     flash:error?{text:error,bad:true}:req.query.has("saved")?{text:"Review saved."}:undefined}),error?422:200,headers);
 }

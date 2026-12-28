@@ -12,6 +12,7 @@ import { query } from "../core/db.js";
 import { clean, logEvent, markHandled, toJson } from "../core/conversations.js";
 import { saveSession } from "../core/flows.js";
 import { inProgress } from "../core/jobs.js";
+import { observing, queueDraft } from "../core/drafts.js";
 import { processTurn, resolveMedia, type Channel } from "../core/turn.js";
 import { validateSchema, type JsonSchema } from "../core/schema.js";
 import { config } from "../core/config.js";
@@ -124,8 +125,9 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
   const req = parsed.data, text = clean(req.message.text.trim());
   const base = { conversation_id: req.conversation_id, status: "bot" as Status, replies: [] as ApiReply[], actions: [] as ApiAction[] };
 
+  const observe = observing(tenant);
   if (req.role === "agent") {
-    const takeover = tenant.settings?.human_takeover !== false;
+    const takeover = tenant.settings?.human_takeover !== false && !observe;
     const { rows: [c] } = await query<ChannelConv>(
       `WITH conv AS (
          INSERT INTO channel_conversations (tenant_id, channel, external_id, status)
@@ -138,10 +140,10 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
          SELECT $1, conv.conversation_id, $4::text, 'human', $5::text, true FROM conv WHERE $5::text <> ''
          ON CONFLICT (tenant_id, conversation_id, external_id) WHERE external_id IS NOT NULL DO NOTHING
        ), h AS (
-         UPDATE messages SET handled=true FROM conv WHERE messages.tenant_id=$1 AND messages.conversation_id=conv.conversation_id AND NOT messages.handled
+         UPDATE messages SET handled=true FROM conv WHERE messages.tenant_id=$1 AND messages.conversation_id=conv.conversation_id AND NOT messages.handled AND NOT $7::bool
        )
        SELECT conversation_id, status FROM conv`,
-      [tenant.id, API_CHANNEL, req.conversation_id, req.message.id ?? null, text, takeover],
+      [tenant.id, API_CHANNEL, req.conversation_id, req.message.id ?? null, text, takeover, observe],
     );
     return { ...base, status: c.status, result: "stored" };
   }
@@ -159,16 +161,21 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
          updated_at=now() RETURNING conversation_id, status
      ), ins AS (
        INSERT INTO messages (tenant_id, conversation_id, external_id, role, content, handled, attachments)
-       SELECT $1, conv.conversation_id, $4, 'customer', $5, conv.status <> 'bot', $6 FROM conv
+       SELECT $1, conv.conversation_id, $4, 'customer', $5, conv.status <> 'bot' AND NOT $7::bool, $6 FROM conv
        ON CONFLICT (tenant_id, conversation_id, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id
      )
      SELECT conv.conversation_id, conv.status, (SELECT id FROM ins) AS id, prev.handled AS prev_handled, prev.reply AS prev_reply
      FROM conv LEFT JOIN messages prev ON prev.tenant_id=$1 AND prev.conversation_id=conv.conversation_id AND prev.external_id=$4
        AND NOT EXISTS (SELECT 1 FROM ins)`,
-    [tenant.id, API_CHANNEL, req.conversation_id, req.message.id ?? null, text, attachments.length ? JSON.stringify(attachments) : null],
+    [tenant.id, API_CHANNEL, req.conversation_id, req.message.id ?? null, text, attachments.length ? JSON.stringify(attachments) : null, observe],
   );
   const id = row.conversation_id, repeated = !row.id;
   base.status = row.status;
+  if (observe) {
+    // The draft is written in the background. The app gets no reply to show.
+    if (!repeated) await queueDraft(tenant, id, { channel: API_CHANNEL, contact: { name: req.contact?.name, email: req.contact?.email, phone: req.contact?.phone } });
+    return { ...base, result: repeated ? "duplicate" : "observed" };
+  }
   // Already answered: the app did not get the response (a timeout, a deploy), so it gets the same answer again.
   if (repeated && (row.prev_handled ?? true)) return { ...base, ...(row.prev_reply ?? {}), result: "duplicate" };
   if (base.status !== "bot") return { ...base, result: "stored" };
@@ -195,7 +202,7 @@ export async function handleApiMessage(tenant: Tenant, input: MessageInput) {
 export async function setApiConversationStatus(tenant: Tenant, externalId: string, status: Status) {
   const conv = await channelConversation(tenant.id, externalId);
   await setConvStatus(tenant.id, conv.conversation_id, status);
-  if (status !== "bot") await markHandled(tenant.id, conv.conversation_id);
+  if (status !== "bot" && !observing(tenant)) await markHandled(tenant.id, conv.conversation_id);
   let faqs = 0;
   if (status === "resolved") {
     await saveSession(tenant.id, conv.conversation_id, null);

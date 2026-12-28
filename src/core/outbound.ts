@@ -39,7 +39,8 @@ const QUIET_SECONDS = 120;
 /** And one halfway through a flow gets longer: the message would replace the question they are answering. */
 const FLOW_QUIET_SECONDS = 600;
 
-export function sendOutbound(tenant: Tenant, input: OutboundInput, channel: Channel): Promise<OutboundResult> {
+export async function sendOutbound(tenant: Tenant, input: OutboundInput, channel: Channel): Promise<OutboundResult> {
+  if (tenant.settings?.observe === true) throw new OutboundError("this tenant only observes: Replyline sends nothing");
   const id = input.conversation_id, key = `out:${input.id}`;
   return withTenant(tenant, () => withConversationTurn(tenant.id, id, async (turn): Promise<OutboundResult> => {
     const { rows: [s] } = await query<{ known: boolean; sent: boolean; idle: number | null; human: boolean; busy: boolean }>(

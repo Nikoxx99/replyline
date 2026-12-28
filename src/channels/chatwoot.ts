@@ -68,14 +68,20 @@ const listOf = (data: any): any[] => (Array.isArray(data) ? data : Array.isArray
 export class ChatwootClient {
   private readonly base: string;
   private readonly token: string;
+  private readonly readOnly: boolean;
   constructor(tenant: Tenant) {
+    this.readOnly = tenant.settings?.observe === true;
     if (!tenant.chatwoot_url || !tenant.chatwoot_account_id || !tenant.chatwoot_bot_token) {
       throw new Error(`Tenant "${tenant.slug}" has no Chatwoot setup (URL, account and bot token). Run: replyline chatwoot connect ${tenant.slug}`);
     }
     this.base = `${tenant.chatwoot_url.replace(/\/$/, "")}/api/v1/accounts/${tenant.chatwoot_account_id}`;
     this.token = tenant.chatwoot_bot_token;
   }
-  private req(method: string, path: string, body?: unknown, retrySafe = method === "GET") { return call(this.base, this.token, method, path, body, retrySafe); }
+  private async req(method: string, path: string, body?: unknown, retrySafe = method === "GET") {
+    // The last line of defense for observe mode: whatever asks for a write, it does not leave.
+    if (this.readOnly && method !== "GET") throw new ChatwootError("This tenant only observes: Replyline changes nothing in Chatwoot.", 0);
+    return call(this.base, this.token, method, path, body, retrySafe);
+  }
 
   /**
    * Sends a public reply. With items, Chatwoot shows buttons or a list (WhatsApp, web widget) and the text elsewhere.
@@ -189,6 +195,6 @@ export class ChatwootAdmin {
     return data?.agent_bot ?? data ?? null;
   }
   async webhooks(): Promise<{ id: number; url: string; subscriptions: string[] }[]> { const d = await this.req("GET", "/webhooks"); return listOf(d?.payload?.webhooks ?? d); }
-  createWebhook(url: string, subscriptions: string[]) { return this.req("POST", "/webhooks", { url, subscriptions }); }
-  updateWebhook(id: number, url: string, subscriptions: string[]) { return this.req("PATCH", `/webhooks/${id}`, { url, subscriptions }); }
+  createWebhook(url: string, subscriptions: string[]): Promise<any> { return this.req("POST", "/webhooks", { url, subscriptions }); }
+  updateWebhook(id: number, url: string, subscriptions: string[]): Promise<any> { return this.req("PATCH", `/webhooks/${id}`, { url, subscriptions }); }
 }

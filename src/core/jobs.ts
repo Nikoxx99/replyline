@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { query } from "./db.js";
 import { config } from "./config.js";
 import { toJson } from "./conversations.js";
+import type { Tenant } from "./tenants.js";
 
 export type TurnContext = {
   inbox_id?: number;
@@ -23,6 +24,8 @@ export type TurnContext = {
   labels?: string[];
   /** A person has the conversation: only a flow whose triggers work with a person may answer. */
   only_triggers?: boolean;
+  /** The message arrived while Replyline only observed: it gets a draft, even if the tenant goes live before it runs. */
+  observe?: boolean;
   /** The conversation's custom attributes when the webhook arrived. */
   attributes?: Record<string, unknown>;
   contact?: { id?: number; name?: string; email?: string; phone?: string };
@@ -74,6 +77,12 @@ export type TurnState = {
   tools?: Record<string, string>;
   /** A stable id for this turn's Idempotency-Key headers. */
   scope?: string;
+};
+
+/** Seconds to wait to group a burst: the tenant setting, or BURST_SECONDS. */
+export const burstSecondsFor = (tenant: Pick<Tenant, "settings">) => {
+  const own = tenant.settings?.burst_seconds;
+  return own !== undefined && Number.isFinite(Number(own)) ? Number(own) : config.burstSeconds;
 };
 
 const HAS_MEDIA = "EXISTS(SELECT 1 FROM messages m WHERE m.tenant_id=j.tenant_id AND m.conversation_id=j.conversation_id AND m.attachments IS NOT NULL) AS has_media";

@@ -14,13 +14,13 @@ Both commands run with Node.js 26+ and pnpm. Neither needs a Replyline database.
 **Already have a bot?** [Check](docs/check.md) runs multi-turn conversations against an HTTP endpoint. Assert what the bot says, which tools it calls and when it hands off. Run the same file on pull requests with the [GitHub Action](examples/check/github-actions.yml). Use a test endpoint with sandboxed tools, since these are real requests.
 
 ```sh
-pnpm dlx replyline@0.17.1 check replyline.check.yaml --url https://bot.example.com/chat
+pnpm dlx replyline@0.18.0 check replyline.check.yaml --url https://bot.example.com/chat
 ```
 
 **Starting from your own material?** [Studio](docs/studio.md) turns a public page or local files into a draft. Open the private local link, edit the menu and answers, then download the configuration and tests. The simulator uses local search. Model responses can differ after deployment.
 
 ```sh
-pnpm dlx replyline@0.17.1 studio ./docs
+pnpm dlx replyline@0.18.0 studio ./docs
 ```
 
 Try both on the same example from this repository. Keep the first command running and use the printed Check endpoint in another terminal.
@@ -38,17 +38,17 @@ With Node 26+ and pnpm, download the [support flow](https://github.com/Nikoxx99/
 
 ```bash
 curl -fsSLo support.json https://raw.githubusercontent.com/Nikoxx99/replyline/main/examples/flows/support.json
-pnpm dlx replyline@0.17.1 flow validate support.json --offline
-pnpm dlx replyline@0.17.1 flow test support.json --say hi --say 3 --say "12 blue mugs"
+pnpm dlx replyline@0.18.0 flow validate support.json --offline
+pnpm dlx replyline@0.18.0 flow test support.json --say hi --say 3 --say "12 blue mugs"
 ```
 
-The bot asks what you need, then hands the request to sales with the private note `Sales lead from Alex: 12 blue mugs`. For an interactive session, run `pnpm dlx replyline@0.17.1 flow test support.json`.
+The bot asks what you need, then hands the request to sales with the private note `Sales lead from Alex: 12 blue mugs`. For an interactive session, run `pnpm dlx replyline@0.18.0 flow test support.json`.
 
 ## Install
 
 [Start with Docker or the npm package](#get-started) · [Connect Chatwoot](#with-chatwoot) · [Use the HTTP API](#the-http-api-channel) · [Website](https://nikoxx99.github.io/replyline/)
 
-For a permanent CLI install, run `pnpm add -g replyline@0.17.1`. The commands below use `replyline` for that install. Without a global install, use `pnpm dlx replyline@0.17.1`. From a clone with dependencies installed, use `pnpm replyline`.
+For a permanent CLI install, run `pnpm add -g replyline@0.18.0`. The commands below use `replyline` for that install. Without a global install, use `pnpm dlx replyline@0.18.0`. From a clone with dependencies installed, use `pnpm replyline`.
 
 ## How Replyline works
 
@@ -119,9 +119,9 @@ Use Node.js 26+ and Postgres 16+ with pgvector. Ubuntu's bundled Corepack can fa
 mkdir my-bot && cd my-bot
 # If your database differs from postgres://replyline:replyline@localhost:5432/replyline,
 # export DATABASE_URL for every command, or set it in .env before init.
-pnpm dlx replyline@0.17.1 init
-pnpm dlx replyline@0.17.1 doctor
-pnpm dlx replyline@0.17.1 serve
+pnpm dlx replyline@0.18.0 init
+pnpm dlx replyline@0.18.0 doctor
+pnpm dlx replyline@0.18.0 serve
 ```
 
 Run the curl printed by `init` in another terminal. You should see “Hi Ana!” and four choices, including “Buy or get a quote”. Send a new `message.id` for each new message. Keep the same `conversation_id` to continue the chat.
@@ -394,7 +394,7 @@ It prints a private link for the tenant. Opening it starts a 30-day session in t
 - **[Learn](docs/learn.md)** groups corrections and missed goals. A person checks and approves proposed answers before they enter live knowledge.
 
 - **Examples**: [find human replies](docs/examples.md), edit the exchange, then choose training, evaluation or rejection. This queue is separate from live knowledge.
-- **Feedback** lets you [rate bot replies and compare two answers blind](docs/feedback.md). Invite specialists to [review selected cases independently](docs/feedback.md#review-rounds), resolve disagreements and export approved feedback.
+- **Feedback** lets you [score replies on several dimensions and compare two answers blind](docs/feedback.md). [Observe a channel](docs/feedback.md#observe-a-channel-without-answering) to collect drafts from real messages without answering any. Invite specialists to [review selected cases independently](docs/feedback.md#review-rounds), resolve disagreements and export approved feedback.
 - **FAQs**: the learned ones, to fix and approve or reject one by one or in bulk.
 - **Metrics**: conversations, resolved without a human, handoff reasons, most used documents and **unanswered questions**, which you can answer right there so the agent uses the answer from then on.
 - **Evals**: the result of the last run and a button to run them.
@@ -453,8 +453,10 @@ Every command takes `-t, --tenant <slug>` or uses `REPLYLINE_TENANT`. Commands t
 | `examples review <id> <training\|evaluation\|rejected> [--checked]` | Edit with `--question` and `--answer` before approval |
 | `examples export <training\|evaluation> [-o file]` | Export approved pairs only, as JSON |
 | `tenant edit <slug> --review-replies on\|off` | Enable or hide stored bot replies in Feedback (off by default) |
+| `tenant edit <slug> --observe on\|off [--observe-model <name>]` | Write drafts for review and send nothing (off by default) |
+| `chatwoot connect <slug> --observe --url --account --inboxes` | Listen to Chatwoot inboxes through an account webhook, without a bot |
 | `feedback import <file> [--dry-run]` | Queue blind comparisons |
-| `feedback export <bot\|comparisons> -o <new-file>` | Save ratings, rewrites and eligible preference pairs privately |
+| `feedback export <drafts\|bot\|comparisons> -o <new-file> [--prompts]` | Save scores, rewrites and preference pairs with their strength privately |
 | `feedback export approved --round <uuid> -o <new-file>` | Save the organizer’s selected reviews without reviewer names or notes |
 | `faq pending [--status]` | Learned FAQs waiting for review |
 | `faq approve <id> [--question] [--answer]` | Fixes it if needed and adds it to the knowledge base |
