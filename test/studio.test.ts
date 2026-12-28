@@ -17,6 +17,19 @@ import { runSuite } from "../src/check/run.js";
 const sample = "examples/studio/bikes.md", api = "examples/studio/openapi.json";
 const workspace = () => mkdtempSync(join(tmpdir(), "replyline-studio-"));
 
+test("follow-up questions remain in the answer under explicit headings", async () => {
+  const answer = "Recepción puede ayudarte a contactar al equipo de la especialidad que buscas. ¿Con qué especialidad necesitas hablar?";
+  const draft = extractDraft([{ title: "Recepción", ref: "desk.md", content:
+    "## Solicitar cita\n\n¿Qué horario prefieres?\n\n## Especialistas\n\n" + answer }]);
+  const studio = compileDraft(draft, []);
+  assert.deepEqual(studio.config.knowledge?.map(k => k.content), ["¿Qué horario prefieres?", answer]);
+  assert.equal((await simulate(studio, "2")).reply, answer);
+  assert.equal(studio.scenarios[1].turns[1].expect.contains, answer);
+  const faq = (content: string) => extractDraft([{title: "Shop", ref: "faq.txt", content}]).answers;
+  assert.deepEqual(faq("Where?\nMain Street\nWhen?\nNoon").map(a => a.title), ["Where?", "When?"]);
+  assert.equal(faq("Q: When?\nA: Which day works for you?")[0].text, "Which day works for you?");
+});
+
 test("repeated headings and the handoff question keep distinct menu options and evals", () => {
   const draft = extractDraft(["A","B"].map(ref => ({ title: ref, ref, content:
     "## Pricing\nBikes cost $18.\n## Can I speak to a human?\nYes." })));

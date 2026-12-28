@@ -3,8 +3,8 @@
 Turn a public page or a folder of support documents into a working menu. Edit the answers, ask questions and download a configuration you can apply to Replyline. Studio runs on Node.js 26+ without Postgres, Chatwoot or model keys.
 
 ```sh
-pnpm dlx replyline studio https://example.com
-pnpm dlx replyline studio ./help --openapi ./api.yaml
+pnpm dlx replyline@0.17.1 studio https://example.com
+pnpm dlx replyline@0.17.1 studio ./help --openapi ./api.yaml
 ```
 
 From a checkout, try the bike shop example.
@@ -16,6 +16,8 @@ pnpm replyline studio examples/studio/bikes.md --openapi examples/studio/openapi
 Open the private URL printed in the terminal. Keep the process running while you edit. **Config** downloads `replyline.json` and **Tests** downloads `replyline.check.json`. Save edits before downloading. Changes live in memory until you stop Studio with Ctrl+C. Your original documents stay untouched.
 
 ## Try a conversation
+
+Use Markdown headings for menu options and write each answer below its heading. Studio keeps follow-up questions inside those answers. In a plain FAQ, use `Q:` and `A:` to distinguish questions from replies that also end in a question mark.
 
 Choose **Bike rentals**, ask “Does that include a helmet?” and try **Talk to a person**. Expand the trace under a reply to see the route it took and edit its source. An edited answer updates the menu, knowledge and checks together.
 
@@ -29,7 +31,7 @@ Choose **Bike rentals**, ask “Does that include a helmet?” and try **Talk to
 With Studio running, use the full **Check endpoint** printed in the terminal, including the private path and `/chat`. Run this from the folder with your downloaded tests, replacing the sample URL.
 
 ```sh
-pnpm dlx replyline check replyline.check.json --url http://127.0.0.1:PORT/PRIVATE_PATH/chat
+pnpm dlx replyline@0.17.1 check replyline.check.json --url http://127.0.0.1:PORT/PRIVATE_PATH/chat
 ```
 
 Each scenario opens the menu and checks a numbered choice. The suite covers the customer-facing answers and handoff text. The configuration also includes separate agent evals that check sources and handoff behavior after deployment. See [Check](check.md).
@@ -39,8 +41,8 @@ For another HTTP client, POST `{"message":"1"}` as `application/json` to that sa
 ## Export from the terminal
 
 ```sh
-pnpm dlx replyline studio ./help --json
-pnpm dlx replyline studio ./help --openapi api.json --out replyline.json --tests replyline.check.json
+pnpm dlx replyline@0.17.1 studio ./help --json
+pnpm dlx replyline@0.17.1 studio ./help --openapi api.json --out replyline.json --tests replyline.check.json
 ```
 
 `--json` writes the configuration directly to standard output. `--headless` does the same unless `--out` specifies a file. Each of these options skips the server. `--tests` alone writes the initial suite and starts Studio. File exports require new paths. Use `--port 4100` to choose a port for interactive mode. Otherwise Studio uses a free port on `127.0.0.1`.
