@@ -163,6 +163,16 @@ main > section:not(.hero) { content-visibility: auto; contain-intrinsic-block-si
 .chapter > div > p:not(:first-child) { margin-top: 1em; }
 .chapter > div > p:not(:last-child) { margin-bottom: 1em; }
 .chapter a { font-size: .91rem; }
+.sample { margin: 0; padding: clamp(18px, 2.4vw, 40px); background: var(--tint); border-radius: var(--radius); }
+.sample figcaption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 800; }
+.sample span, .sample mark { color: #075c35; background: #d2f6e4; font-weight: 750; }
+.sample span { padding: .22em .8em; border-radius: 1em; font-size: .8rem; }
+.sample dl { margin: 1em 0 0; border-top: 1px solid var(--line); }
+.sample dt, .sample small { color: var(--muted); font-size: .8rem; font-weight: 600; }
+.sample dt { margin-top: 1.2em; }
+.sample dd { margin: .15em 0 0; font-size: .95rem; }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 8px; }
+.metrics dd { font-weight: 800; font-size: 1.55rem; letter-spacing: -.04em; }
 .dark { background: var(--ink); color: white; }
 .dark p { color: #cbd8ed; }
 .dark a { color: #99c2ff; }
