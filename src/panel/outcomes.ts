@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { html, htmlRes, redirect, type HtmlSafe, type HttpReq } from "../channels/http.js";
-import { conversationOutcomes, OUTCOME_REASONS, OutcomeError, outcomeReport, recordOutcome, saveGoal } from "../core/outcomes.js";
+import { appConversationRef, conversationOutcomes, OUTCOME_REASONS, OutcomeError, outcomeReport, recordOutcome, saveGoal } from "../core/outcomes.js";
 import type { Tenant } from "../core/tenants.js";
 import { icon, page } from "./layout.js";
 
@@ -67,8 +67,9 @@ export async function outcomesPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
     }
   }
 
-  const [{ goals, failures }, existing] = await Promise.all([
+  const [{ goals, failures }, existing, appRef] = await Promise.all([
     outcomeReport(t.id, days), pinned ? conversationOutcomes(t.id, conversation) : [],
+    pinned && conversation < 0 ? appConversationRef(t.id, conversation) : undefined,
   ]);
   const active = goals.filter((g) => g.active);
   const current = active.find((g) => g.goal === goal) ?? active[0];
@@ -105,7 +106,7 @@ export async function outcomesPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
               <td class="num" data-label="Failure">${g.failure}</td><td class="num" data-label="Human min">${g.human_minutes}</td>
               <td class="num rate" data-label="Close rate">${g.close_rate === null ? "—" : `${+(100*g.close_rate).toFixed(1)}%`}</td>
               <td class="num rate" data-label="Closes / hr">${g.closes_per_human_hour === null ? "—" : +g.closes_per_human_hour.toFixed(2)}</td>
-              ${g.active && html`<td class="end"><a class="btn" href="${link}">${icon("edit")}Record</a></td>`}</tr>`;
+              <td class="end">${g.active && html`<a class="btn" href="${link}">${icon("edit")}Record</a>`}</td></tr>`;
           })}</tbody></table>
           <p class="note">Close rate counts successes among decided cases. Closes per hour includes all human time, even on pending cases.</p>
         </section>`}
@@ -119,7 +120,7 @@ export async function outcomesPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, for
         ${csrf}<input type="hidden" name="goal" value="${current.goal}"><input type="hidden" name="id" value="${randomUUID()}">
         <div class="actions"><h2 class="result-title">${current.name}</h2>${active.length > 1 && html`<a class="switch-goal" href="#goals">Change goal</a>`}</div>
         <div class="entry"><div class="stack">
-        ${pinned ? html`<div class="actions">${conversation > 0 ? "Chatwoot" : "App"} conversation #${Math.abs(conversation)} <a href="${path}?days=${days}&goal=${current.goal}#record">Change</a></div>` :
+        ${pinned ? html`<div class="actions">${conversation > 0 ? "Chatwoot conversation #" + conversation : html`App conversation <bdi>${appRef ?? "Unavailable"}</bdi>`} <a href="${path}?days=${days}&goal=${current.goal}#record">Change</a></div>` :
           html`<div class="ref"><label>Channel<select name="channel">
             <option value="chatwoot">Chatwoot</option><option value="api" ${field("channel") === "api" && html`selected`}>App API</option></select></label>
             <label>Conversation ID<input type="text" name="ref" maxlength="200" required autocomplete="off" value="${retry ? field("ref") : ""}"></label></div>`}

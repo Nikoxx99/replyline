@@ -3,7 +3,7 @@ import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { closeDb, migrate, query } from "../src/core/db.js";
-import { learnPatterns } from "../src/core/learn-patterns.js";
+import { learnPatterns, reusable } from "../src/core/learn-patterns.js";
 import { checkProposal, proposal, proposals, propose, publishProposal, rejectProposal, revise } from "../src/core/learn.js";
 import { createTenant, rotatePanelToken, updateSettings, type Tenant } from "../src/core/tenants.js";
 import { importComparisons, items, rateReply } from "../src/core/feedback.js";
@@ -14,6 +14,13 @@ import { addDocument, listDocuments } from "../src/core/knowledge.js";
 import { listCases, runEvals } from "../src/core/evals.js";
 import { createHttpApp } from "../src/channels/http.js";
 import { handlePanelRoute } from "../src/panel/panel.js";
+
+test("business names, locations, marked prices and general policies survive privacy checks", () => {
+  for (const text of ["Harbor Cycles accepts Apple Pay.", "Visit Buenos Aires.", "El precio es $50.000 COP.",
+    "Hello there, bookings open today.", "El paciente debe llegar temprano."]) assert.equal(reusable(text), text);
+  for (const text of ["Hola Juan.", "Patient Mary", "La cita cuesta $50.000, llama al 3001234567",
+    "My name is John.", "Call 1234567", "See [email]"]) assert.equal(reusable(text), "");
+});
 import { monthUsage } from "../src/core/budget.js";
 
 const tenants: string[] = [];

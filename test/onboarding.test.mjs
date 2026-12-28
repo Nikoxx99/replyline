@@ -33,6 +33,10 @@ test("the packaged quickstart works from an empty directory, twice, without mode
     return JSON.parse(result.stderr || result.stdout);
   };
   const before = await failure("doctor");
+  const offline = await run(process.execPath, [cli, "outcomes", "report", "--tenant", "offline", "--json"],
+    { cwd, env: { ...env, DATABASE_URL: "postgres://localhost:1/unreachable" } }).catch(e => e);
+  assert.equal(offline.code, 1);
+  assert.match(JSON.parse(offline.stderr).error.message, /DATABASE_URL/);
   assert.ok(before.checks.some((c) => c.name === "Migrations" && !c.ok && c.fix.includes("db migrate")));
   assert.match((await failure("tenant", "list")).error.message, /run replyline db migrate/);
 

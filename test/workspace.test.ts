@@ -54,8 +54,11 @@ test("Inbox isolates conversations, masks previews, and hands HTTP chats to peop
     assert.match(body,/Where is my order\? \[email\] &lt;script&gt;/);
     assert.match(body,/desk.example.org\/app\/accounts\/42\/conversations\/42/);
     assert.match(body,new RegExp("outcomes\\?conversation="+conv.conversation_id));
+    assert.match(body,/HTTP <bdi>outside<\/bdi>/);
     assert.doesNotMatch(body,/private|customer@example.org/);
     await saveGoal(t.id,{goal:"paid",name:"Order paid",active:true});
+    assert.match(await (await app.request("/panel/"+slug+"/outcomes?conversation="+conv.conversation_id,{headers})).text(),
+      /App conversation <bdi>outside<\/bdi>/);
     await query("INSERT INTO messages(tenant_id,conversation_id,role,content) VALUES ($1,42,'customer','How long does shipping take?')",[t.id]);
     await recordOutcome(t.id,{id:"order",conversation_id:42,goal:"paid",status:"failure",reason:"missing_info",human_minutes:4});
     const refreshed = await getTenant(slug);
@@ -75,7 +78,9 @@ test("Inbox isolates conversations, masks previews, and hands HTTP chats to peop
       body:new URLSearchParams({owner,conversation:String(id),csrf:source.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
         revision:source.match(/name="revision" value="([^"]+)"/)?.[1] ?? ""}).toString()});
     assert.equal((await post("","human")).status,403);
-    assert.equal((await post(body,"human",foreign.conversation_id)).status,409);
+    const stale = await post(body,"human",foreign.conversation_id);
+    assert.equal(stale.status,409);
+    assert.match(await stale.text(),/Review the updated inbox/);
     assert.equal((await post(body,"human")).status,302);
     assert.equal((await post(body,"human")).status,409);
     const current = await load();

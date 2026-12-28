@@ -5,8 +5,7 @@ inputs:
     description: Full HTTP or HTTPS endpoint for the bot
     required: true
   file:
-    description: JSON or YAML file relative to the caller's repository
-    default: replyline.check.yaml
+    description: JSON or YAML file relative to the caller's repository. Defaults to replyline.check.yaml, .yml or .json.
   token:
     description: Optional bearer token for the bot
     required: false
@@ -30,6 +29,8 @@ runs:
         package_json_file: ${{ steps.package.outputs.manifest }}
     - name: Install the action's locked dependencies
       shell: bash
+      env:
+        NODE_ENV: development
       run: |
         cd "$GITHUB_ACTION_PATH"
         pnpm install --frozen-lockfile --ignore-scripts
@@ -46,8 +47,12 @@ runs:
         echo "::stop-commands::$marker"
         trap 'echo "::$marker::"' EXIT
         root=$(realpath "$GITHUB_WORKSPACE")
-        file=$(realpath -e -- "$root/$CHECK_FILE")
-        if [[ "$file" != "$root/"* || ! -f "$file" ]]; then
+        if [[ -z "$CHECK_FILE" ]]; then
+          for candidate in replyline.check.{yaml,yml,json}; do
+            if [[ -f "$root/$candidate" ]]; then CHECK_FILE=$candidate; break; fi
+          done
+        fi
+        if ! file=$(realpath -e -- "$root/$CHECK_FILE" 2>/dev/null) || [[ "$file" != "$root/"* || ! -f "$file" ]]; then
           echo "Choose a check file inside the repository." >&2
           exit 2
         fi

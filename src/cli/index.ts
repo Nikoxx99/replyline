@@ -90,7 +90,9 @@ if (["check", "studio", "learn", "outcomes", "adoption"].includes(cmd)) {
         .catch(() => console.error("Could not update REPLYLINE_ACTIVITY_FILE."));
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = cmd === "studio" || cmd === "check"
+      ? (error instanceof Error && error.message) || String(error)
+      : (await import("./database.js")).cliError(error);
     console.error(args.includes("--json") ? JSON.stringify({ error: { message } }) : `Error: ${message}`);
     process.exitCode = cmd === "check" ? 2 : 1;
   }

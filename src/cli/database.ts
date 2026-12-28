@@ -7,6 +7,7 @@ export const dbFix = "Start Postgres (docker compose up -d db) and set DATABASE_
 
 export function cliError(e: any): string {
   const message = e?.message || e?.code || String(e);
+  if (e?.code === "ECONNREFUSED") return `Postgres refused the connection. ${dbFix}`;
   if (e?.code === "42P01" || /relation ".+" does not exist/.test(message)) return `${message} — run replyline db migrate`;
   if (/extension "vector" is not available/.test(message)) return "Install pgvector on your Postgres server, then run replyline db migrate.";
   return message;

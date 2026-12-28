@@ -73,6 +73,17 @@ export function compileDraft(input: unknown, tools: Tools) {
   const draft = parsed.data;
   const { name, slug, instructions, welcome, human, handoff, answers } = draft;
   if (new Set(answers.map(a => a.ref)).size !== answers.length) throw new Error("Each answer needs a unique source reference.");
+  // Headings repeat across source files. The menu and saved evals need distinct labels and questions.
+  const titles = new Set([stripAccents(human)]);
+  const questions = new Set(["can i speak to a human?"]);
+  const question = (title: string) => title.endsWith("?") ? title : `Can you tell me about ${title}?`;
+  for (const answer of answers) {
+    const original = answer.title;
+    for (let i = 2; titles.has(stripAccents(answer.title)) || questions.has(stripAccents(question(answer.title))); i++)
+      answer.title = short(original, 173) + ` (${i})`;
+    titles.add(stripAccents(answer.title));
+    questions.add(stripAccents(question(answer.title)));
+  }
   const featured = answers.slice(0, 6);
   const options = featured.map((a, i) => ({ label: a.title, next: "answer_" + (i + 1) }));
   const checked = checkFlow({
@@ -96,7 +107,7 @@ export function compileDraft(input: unknown, tools: Tools) {
     knowledge: answers.map(a => ({ title: a.title, content: a.text, source: "studio", source_ref: a.ref })),
     evals: [
       ...featured.map(a => ({
-        question: a.title.endsWith("?") ? a.title : `Can you tell me about ${a.title}?`,
+        question: question(a.title),
         source: a.title,
       })),
       { question: "Can I speak to a human?", expect: "handoff" },

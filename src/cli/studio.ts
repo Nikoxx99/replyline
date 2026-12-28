@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const help = `Usage: replyline studio <url|file|directory> [options]
@@ -31,9 +31,23 @@ export async function runStudio(args: string[]): Promise<void> {
   const { loadStudio } = await import("../studio/draft.js");
   const studio = await loadStudio(positionals[0], opts.openapi);
   const json = (data: unknown) => JSON.stringify(data, null, 2) + "\n";
-  const write = (path: string, data: unknown) => writeFileSync(path, json(data), { flag: "wx", mode: 0o600 });
-  if (opts.tests) write(opts.tests, { scenarios: studio.scenarios });
-  if (opts.out) write(opts.out, studio.config);
+  // Reserve all destinations exclusively before writing either export.
+  const files: { path: string; fd: number; data: unknown }[] = [];
+  try {
+    for (const [path, data] of [[opts.out, studio.config], [opts.tests, { scenarios: studio.scenarios }]] as const)
+      if (path) files.push({ path, fd: openSync(path, "wx", 0o600), data });
+    for (const file of files) writeFileSync(file.fd, json(file.data));
+  } catch (error) {
+    for (const file of files.splice(0)) {
+      closeSync(file.fd);
+      unlinkSync(file.path);
+    }
+    const e = error as NodeJS.ErrnoException;
+    if (e.code === "EEXIST") throw new Error(`${e.path} already exists. Choose a new filename for each export.`);
+    throw error;
+  } finally {
+    for (const file of files) closeSync(file.fd);
+  }
   if (opts.json || (opts.headless && !opts.out)) process.stdout.write(json(studio.config));
   if (opts.json || opts.headless || opts.out) return;
   const { startStudio } = await import("../studio/server.js");

@@ -122,6 +122,11 @@ export async function outcomeFailures(tenantId: string, days = 30, limit = 20): 
 }
 
 type Counts = { pending: number; success: number; failure: number; human_minutes: number };
+export async function appConversationRef(tenantId: string, id: number) {
+  const { rows } = await query<{ external_id: string }>(
+    "SELECT external_id FROM channel_conversations WHERE tenant_id=$1 AND conversation_id=$2 AND channel='api'", [tenantId, id]);
+  return rows[0]?.external_id;
+}
 export async function conversationOutcomes(tenantId: string, conversation: number) {
   if (!Number.isInteger(conversation) || conversation < -2147483648 || conversation > 2147483647 || !conversation) return [];
   return (await query<Pick<OutcomeInput, "goal" | "status" | "reason" | "human_minutes">>(

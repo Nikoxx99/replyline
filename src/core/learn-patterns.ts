@@ -14,9 +14,11 @@ const normalize = (s: string) => stripAccents(s.normalize("NFKC")).trim().replac
 export function reusable(text: string) {
   const value = text.trim().normalize("NFKC");
   if (!value || value.length > 2000 || /[\p{Cc}\p{Cf}]/u.test(value.replace(/[\n\r\t]/g, ""))) return "";
-  if (maskExample(value) !== value || /@|\[(email|number|link|phone|name|address)\]|\b\w+\.[a-z]{2,}\b|(?:\d[\s._/-]*){5}|#\d|(?:\p{L}+\d+){2}/iu.test(value)) return "";
-  if (/\b(?:my name is|i am called|me llamo|mi nombre es|dear|patient|paciente|mr|mrs|ms|sr|sra|dr)\b|(?:^|[.!?]\s*)(?:hi|hello|hola)\s+\p{L}/iu.test(value)) return "";
-  if (/\p{Lu}\p{Ll}+\s+\p{Lu}\p{Ll}+/u.test(value)) return "";
+  // Screen the rest of the text normally even when a marked price has five or more digits.
+  const screened = value.replace(/(?:[$€£]|\b(?:COP|USD|EUR)\b)\s*(?:\d{1,3}(?:[.,]\d{3}){1,2}|\d{1,8})(?:[.,]\d{2})?(?![\d]|[.,]\d)/gu, "amount");
+  if (maskExample(screened) !== screened || /@|\[(email|number|link|phone|name|address)\]|\b\w+\.[a-z]{2,}\b|(?:\d[\s._/-]*){5}|#\d|(?:\p{L}+\d+){2}/iu.test(screened)) return "";
+  if (/\b(?:my name is|i am called|me llamo|mi nombre es|dear|mr|mrs|ms|sr|sra|dr)\b/iu.test(value)) return "";
+  if (/\b(?:[Pp]atient|[Pp]aciente|[Hh]i|[Hh]ello|[Hh]ola)[,:]?\s+\p{Lu}\p{Ll}+/u.test(value)) return "";
   return value;
 }
 

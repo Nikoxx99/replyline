@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { get } from "node:http";
@@ -16,6 +16,15 @@ import { runSuite } from "../src/check/run.js";
 
 const sample = "examples/studio/bikes.md", api = "examples/studio/openapi.json";
 const workspace = () => mkdtempSync(join(tmpdir(), "replyline-studio-"));
+
+test("repeated headings and the handoff question keep distinct menu options and evals", () => {
+  const draft = extractDraft(["A","B"].map(ref => ({ title: ref, ref, content:
+    "## Pricing\nBikes cost $18.\n## Can I speak to a human?\nYes." })));
+  const studio = compileDraft(draft, []);
+  assert.equal(new Set(studio.config.evals.map(e => e.question)).size, 5);
+  assert.equal(new Set(studio.draft.answers.map(a => a.title)).size, 4);
+  assert.deepEqual(compileDraft(studio.draft, []).config, studio.config);
+});
 
 test("Studio compiles a real menu, knowledge and test cases without a DB or model", async () => {
   const studio = await loadStudio(sample, api);
@@ -119,7 +128,11 @@ test("headless files do not overwrite data and Check runs the exported suite aga
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = join(root, "replyline.json"), suite = join(root, "replyline.check.json");
   await runStudio([sample, "--openapi", api, "--headless", "--out", config, "--tests", suite]);
-  await assert.rejects(runStudio([sample, "-o", config]), /EEXIST/);
+  const fresh = join(root, "new.json");
+  await assert.rejects(runStudio([sample, "-o", config, "--tests", fresh]), /already exists/);
+  assert.equal(existsSync(fresh), false);
+  await assert.rejects(runStudio([sample, "-o", fresh, "--tests", suite]), /already exists/);
+  assert.equal(existsSync(fresh), false);
   await assert.rejects(runStudio([sample, "--port", "65536"]), /port/);
   const { server, url } = await startStudio(await loadStudio(sample, api));
   t.after(() => server.close());

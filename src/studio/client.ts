@@ -10,6 +10,24 @@ const node = (tag, text, cls = "") => {
 const log = byId("log"), dialog = document.querySelector("dialog");
 const edit = byId("edit"), settings = byId("settings"), message = byId("message");
 let state, index = -1, busy = false, generation = 0;
+let dirty = false, saving = false;
+const saved = byId("saved");
+settings.oninput = () => {
+  dirty = true;
+  saved.textContent = "Unsaved changes";
+};
+function canLeaveSettings() {
+  if (saving || !state) return false;
+  if (!dirty) return true;
+  byId("mobile").querySelector('[data-panel="editor"]').click();
+  byId("tabs").querySelector('[data-section="settings"]').click();
+  saved.textContent = "Save changes first.";
+  settings.querySelector("button").focus();
+  return false;
+}
+for (const link of document.querySelectorAll("header a[download]")) {
+  link.onclick = e => { if (!canLeaveSettings()) e.preventDefault(); };
+}
 async function api(path, data) {
   let res;
   try {
@@ -28,6 +46,7 @@ function showError(e) {
 }
 function clearErrors() { byId("error").hidden = byId("formError").hidden = true; }
 function openAnswer(i) {
+  if (!canLeaveSettings()) return;
   index = i;
   clearErrors();
   const answer = state.draft.answers[i];
@@ -69,13 +88,19 @@ function render() {
   reset();
 }
 async function save(draft) {
+  if (saving) return;
+  saving = true;
+  settings.inert = true;
   clearErrors();
   try {
     state = await api("save", { draft, version: state.version });
+    saved.textContent = dirty ? "Changes saved" : "";
+    dirty = false;
     dialog.close();
     byId("search").value = "";
     render();
   } catch (e) { showError(e); }
+  finally { settings.inert = false; saving = false; }
 }
 function revise(remove) {
   const draft = structuredClone(state.draft);

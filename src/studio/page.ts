@@ -35,7 +35,8 @@ export const page = `<!doctype html>
         <label>Handoff message<textarea name="handoff" maxlength="500" rows="2" required></textarea></label>
         <label>Agent instructions<textarea name="instructions" rows="5" maxlength="4000" required></textarea></label>
         <p>Agent instructions take effect when you connect a model.</p>
-        <button class="primary">${icon("M5 12l5 5L20 7")}Save changes</button>
+        <div class="row"><button class="primary">${icon("M5 12l5 5L20 7")}Save changes</button>
+          <span id="saved" role="status"></span></div>
       </form>
       <div id="tools" hidden></div>
     </section>

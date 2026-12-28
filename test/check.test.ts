@@ -10,6 +10,12 @@ import { runSuite } from "../src/check/run.js";
 import { grade, readReply } from "../src/check/adapter.js";
 
 const booking = "examples/check/booking.yaml";
+
+test("a custom handoff path distinguishes explicit null from missing data", () => {
+  const paths = { handoff: "meta.handoff" };
+  assert.deepEqual(grade(readReply({ reply: "Hi", meta: { handoff: null } }, paths), { handoff: false }), []);
+  assert.equal(grade(readReply({ reply: "Hi" }, paths), { handoff: false }).length, 1);
+});
 const support = "examples/check/support.json";
 const simple = { scenarios: [{ name: "First visit", turns: [{ user: "Hello", expect: { contains: "Hi" } }] }] };
 

@@ -123,6 +123,6 @@ An assertion failure leaves later turns running. A network or response error ski
 
 ## GitHub Actions
 
-Copy the [workflow](../examples/check/github-actions.yml) into `.github/workflows/check.yml` and put your suite in `tests/booking.yaml`. In the `test-bot` environment set the variable `TEST_BOT_URL` and, for a private bot, the secret `TEST_BOT_TOKEN`. The [action](../action.yml) installs its own pinned dependencies on Ubuntu and accepts `file`, `url`, `token` and `timeout`.
+Copy the [workflow](../examples/check/github-actions.yml) into `.github/workflows/check.yml` and put your suite in `tests/booking.yaml`. In the `test-bot` environment set the variable `TEST_BOT_URL` and, for a private bot, the secret `TEST_BOT_TOKEN`. The [action](../action.yml) installs its own pinned dependencies on Ubuntu and accepts `file`, `url`, `token` and `timeout`. Omit `file` to use the same discovery order as the CLI, including Studio's `replyline.check.json` at the repository root.
 
 The example runs on pull requests from the same repository and on demand. Use an isolated test bot with no production access. Keep the URL in trusted workflow configuration, pin actions to reviewed commit SHAs and keep secrets out of untrusted pull requests.

@@ -53,6 +53,7 @@ export function readReply(data: unknown, paths: Suite["response"] = {}): Reply {
   const signal = get("handoff");
   let handoff: boolean | undefined;
   if (typeof signal === "boolean") handoff = signal;
+  else if (paths.handoff && signal === null) handoff = false;
   else if (signal && typeof signal === "object" && !Array.isArray(signal)) handoff = true;
   else if (!paths.handoff && signal == null) {
     const status = field(data, "status");

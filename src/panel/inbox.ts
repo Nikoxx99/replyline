@@ -1,4 +1,4 @@
-import { html, htmlRes, redirect, textRes, type HtmlSafe, type HttpReq } from "../channels/http.js";
+import { html, htmlRes, redirect, type HtmlSafe, type HttpReq } from "../channels/http.js";
 import { query, withTx } from "../core/db.js";
 import { CATEGORY_LABELS } from "../core/metrics.js";
 import { redact } from "../core/redact.js";
@@ -6,6 +6,7 @@ import type { Tenant } from "../core/tenants.js";
 import { fmtDate, icon, page } from "./layout.js";
 
 type Entry = {
+  external_id: string | null;
   conversation_id: number; created_at: Date; category: string | null; state: string;
   question: string | null; goal: string | null; status: string | null; revision: string | null;
 };
@@ -40,8 +41,7 @@ export async function inboxPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
   const human = req.query.get("view") === "handoffs";
   const n = Math.max(1, Math.min(5000, parseInt(req.query.get("page") ?? "", 10) || 1));
   const url = (i: number, filter = human) => `${base}/inbox?view=${filter ? "handoffs" : "all"}&page=${i}`;
-  if (form) {
-    if (!await changeOwner(t.id, form)) return textRes("This conversation changed. Reload the inbox before trying again.", 409);
+  if (form && await changeOwner(t.id, form)) {
     return redirect(url(n) + "&saved=" + form.get("owner"));
   }
   const { rows } = await query<Entry>(
@@ -51,7 +51,7 @@ export async function inboxPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
         AND conversation_id IS NOT NULL AND kind IN ('answered','handoff','resolved')
        ORDER BY conversation_id,created_at DESC,id DESC
      ), recent AS (
-       SELECT l.*,coalesce(c.status,l.kind) AS state,extract(epoch FROM c.updated_at)::text AS revision
+       SELECT l.*,c.external_id,coalesce(c.status,l.kind) AS state,extract(epoch FROM c.updated_at)::text AS revision
        FROM latest l LEFT JOIN channel_conversations c
          ON c.tenant_id=$1 AND c.channel='api' AND c.conversation_id=l.conversation_id
        WHERE NOT $2::boolean OR coalesce(c.status,l.kind) IN ('handoff','human')
@@ -68,7 +68,8 @@ export async function inboxPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
      ) o ON true ORDER BY r.created_at DESC,r.id DESC`,
     [t.id, human, (n-1)*25, t.settings.review_replies === true]);
   const saved = req.query.get("saved");
-  const flash = saved === "human" ? { text: "The bot is paused. Reply in your connected app." }
+  const flash = form ? { text: "This conversation changed. Review the updated inbox before trying again.", bad: true }
+    : saved === "human" ? { text: "The bot is paused. Reply in your connected app." }
     : saved === "bot" ? { text: "The bot will answer the next message." } : undefined;
   const body = html`<div class="bar"><h1>Inbox</h1><span class="muted grow">Last 30 days</span>
     <div class="example-tabs"><a href="${url(1,false)}" class="${!human ? "active" : ""}">All conversations</a>
@@ -78,7 +79,7 @@ export async function inboxPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
       const id = r.conversation_id, link = chatwootLink(t,id);
       const person = ["human","handoff"].includes(r.state);
       const reason = person && r.category && Object.hasOwn(CATEGORY_LABELS,r.category) && CATEGORY_LABELS[r.category];
-      return html`<tr><td><strong>${id > 0 ? "Chatwoot" : "HTTP"} #${Math.abs(id)}</strong>
+      return html`<tr><td><strong>${id > 0 ? "Chatwoot #" + id : html`HTTP <bdi>${r.external_id}</bdi>`}</strong>
         <span class="faint">${fmtDate(r.created_at)}</span>
         ${r.question && html`<div dir="auto" class="excerpt">${redact(r.question).slice(0,180)}</div>`}</td>
         <td data-label="Last activity">${person ? html`${icon("team")} With a person` : r.state === "resolved" ? "Resolved" : "Bot"}
@@ -96,6 +97,6 @@ export async function inboxPanel(t: Tenant, req: HttpReq, csrf: HtmlSafe, form?:
     <div class="bar pages">${n>1 && html`<a class="btn" href="${url(n-1)}">Previous</a>`}${rows.length>25 && html`<a class="btn" href="${url(n+1)}">Next</a>`}</div>`;
   return htmlRes(page({ title:"Inbox", slug:t.slug, tenantName:t.name, tab:"inbox", body, flash,
     css: `.inbox .ops{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.inbox .excerpt{overflow-wrap:anywhere;max-width:55ch}
-          .inbox td{white-space:normal}.pages{margin-top:16px}@media(max-width:640px){.inbox .ops{justify-content:flex-start}}` }),
-    200, { "cache-control": "private, no-store" });
+          .inbox td{white-space:normal;overflow-wrap:anywhere}.pages{margin-top:16px}@media(max-width:640px){.inbox .ops{justify-content:flex-start}}` }),
+    form ? 409 : 200, { "cache-control": "private, no-store" });
 }
