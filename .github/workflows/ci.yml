@@ -14,6 +14,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start a two-turn HTTP test bot
+        run: |
+          node --input-type=module > "$RUNNER_TEMP/bot.log" 2>&1 <<'JS' &
+          import { createServer } from "node:http";
+          const orders = new Set();
+          createServer(async (req, res) => {
+            let raw = "";
+            for await (const chunk of req) raw += chunk;
+            const { conversation_id: id, message } = JSON.parse(raw);
+            let reply = "Unknown order";
+            if (id && message === "Track my order") {
+              orders.add(id);
+              reply = "What is your order number?";
+            } else if (orders.has(id) && message === "4521") {
+              reply = "Order 4521 is in transit. Tracking: TRK-4521.";
+            }
+            res.end(JSON.stringify({ reply }));
+          }).listen(3912, "127.0.0.1");
+          JS
+          echo "BOT_PID=$!" >> "$GITHUB_ENV"
+      - uses: ./
+        with:
+          url: http://127.0.0.1:3912/chat
+          file: site/replyline.check.yaml
+      - name: Stop the test bot
+        if: always() && env.BOT_PID != ''
+        run: kill "$BOT_PID"
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
