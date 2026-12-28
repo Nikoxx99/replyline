@@ -151,7 +151,7 @@ export const scoringCss = `
 .feedback .cols h2{margin-bottom:12px}.results th:not(:first-child),.results td:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.results td:first-child{font-weight:500}
 @media(max-width:1000px){.keys{display:none}}
 @media(hover:none){.keys{display:none}}
-@media(max-width:760px){.case{grid-template-columns:minmax(0,1fr);gap:14px}.feedback .example{padding:14px}.thread div{grid-template-columns:64px minmax(0,1fr);gap:8px}
+@media(max-width:760px){.case{grid-template-columns:minmax(0,1fr);gap:14px}.feedback .example{padding:14px}.thread div{gap:8px}
  .feedback fieldset.score{grid-template-columns:minmax(0,1fr);row-gap:2px;padding:9px 8px;margin:0 -8px}.score .scale{grid-column:1;grid-row:auto;margin-top:6px}.score .pick{flex:1;width:auto}.score .pick span{min-height:42px}.score .pick span:empty{visibility:hidden}
  .prefer .pick span{font-size:11px;padding:0 2px;min-height:52px}.starters .btn{flex:1;justify-content:center;height:40px}.feedback fieldset.issues{grid-template-columns:minmax(0,1fr)}.issues label{min-height:38px}.example-tabs a{padding:8px 4px}}
 `;
