@@ -562,11 +562,13 @@ Done in v0.2:
 - [x] Metrics: resolution rate without a human, handoff reasons, unanswered questions.
 - [x] Automated evals with test questions per tenant.
 - [x] PDF, Word and web page ingest.
+- [x] Local bot drafts from documents and public pages with Studio.
+- [x] Multi-turn tests for HTTP bots and flows with Check and GitHub Actions.
+- [x] Review conversation activity, record business results and test proposed answers before publishing.
 
 Next:
 
-- [ ] Alerts when the queue gets stuck or handoffs spike, and a screen to read conversations.
-- [ ] Multi-turn evals that also cover flows.
+- [ ] Alerts when the queue gets stuck or handoffs spike.
 - [ ] A fallback model from another provider when the main one is down.
 - [ ] More channels without Chatwoot (WhatsApp Cloud API, Telegram) on the same `Channel` interface.
 - [ ] Scheduled refresh of web pages, not only with `kb refresh`.
