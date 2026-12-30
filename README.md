@@ -580,3 +580,5 @@ Next:
 ## Contributing
 
 Issues and pull requests are welcome. Before sending changes: `pnpm typecheck && pnpm test`.
+
+Built by [Nicolas Echeverry](https://nicodelatam.com/en/).
